@@ -136,6 +136,7 @@ impl AntigravityOAuth {
     /// prefix; that must still be treated as a URL, not as a raw code.
     pub fn parse_auth_code(input: &str) -> Option<String> {
         let raw = input.trim();
+        let raw = raw.split('#').next().unwrap_or(raw).trim();
         if raw.is_empty() {
             return None;
         }
@@ -243,6 +244,15 @@ impl AntigravityOAuth {
     }
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Minimal percent-decoding for the authorization code query parameter.
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
@@ -250,9 +260,9 @@ fn percent_decode(value: &str) -> String {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let hex = &value[index + 1..index + 3];
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[index + 1]), hex_nibble(bytes[index + 2]))
+            {
+                out.push((hi << 4) | lo);
                 index += 3;
                 continue;
             }
@@ -385,9 +395,20 @@ async fn request_token(
     })
 }
 
-/// Build a short opaque state value; the callback is validated socially (the
-/// user pastes it) so only uniqueness matters here.
+/// Build a cryptographically random opaque state value.
 pub fn random_state() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let mut bytes = [0u8; 16];
+    if SystemRandom::new().fill(&mut bytes).is_ok() {
+        let mut out = String::with_capacity(34);
+        out.push_str("ag");
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        return out;
+    }
     format!("ag{:x}{:x}", unix_millis(), std::process::id())
 }
 

@@ -252,11 +252,10 @@ async fn compile_snapshot_with_discovery(
         .map_err(|error| format!("decode uni-api YAML configuration: {error}"))?;
     let mut config = serde_json::to_value(yaml)
         .map_err(|error| format!("convert uni-api configuration: {error}"))?;
+    let raw_config = config.clone();
     expand_environment(&mut config);
     discover_missing_provider_models(&mut config, client, discovery_cache).await;
-    let hydrated = serde_yaml::to_string(&config)
-        .map_err(|error| format!("encode discovered runtime configuration: {error}"))?;
-    compile_snapshot_bytes(hydrated.as_bytes(), database_disabled)
+    compile_snapshot_from_values(raw_config, config, database_disabled)
 }
 
 async fn discover_missing_provider_models(
@@ -484,20 +483,32 @@ fn discovered_model_ids(payload: &Value) -> Vec<String> {
     seen.into_iter().collect()
 }
 
+fn next_temp_suffix() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 async fn write_config_file(path: &Path, config: &Value) -> Result<(), String> {
     let encoded = serde_yaml::to_string(config)
         .map_err(|error| format!("encode updated configuration: {error}"))?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let temporary = parent.join(format!(
-        ".{}.{}.update",
+        ".{}.{}.{}.update",
         path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("api.yaml"),
         std::process::id(),
+        next_temp_suffix(),
     ));
     tokio::fs::write(&temporary, encoded.as_bytes())
         .await
         .map_err(|error| format!("write temporary configuration: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600)).await;
+    }
     match tokio::fs::rename(&temporary, path).await {
         Ok(()) => Ok(()),
         Err(_) => {
@@ -515,11 +526,12 @@ async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .await
         .map_err(|error| format!("create snapshot directory {}: {error}", parent.display()))?;
     let temporary = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("snapshot"),
         std::process::id(),
+        next_temp_suffix(),
     ));
     tokio::fs::write(&temporary, bytes)
         .await
@@ -541,7 +553,16 @@ pub fn compile_snapshot_bytes(raw: &[u8], database_disabled: bool) -> Result<Vec
         .map_err(|error| format!("decode uni-api YAML configuration: {error}"))?;
     let mut config = serde_json::to_value(yaml)
         .map_err(|error| format!("convert uni-api configuration: {error}"))?;
+    let raw_config = config.clone();
     expand_environment(&mut config);
+    compile_snapshot_from_values(raw_config, config, database_disabled)
+}
+
+fn compile_snapshot_from_values(
+    raw_config: Value,
+    config: Value,
+    database_disabled: bool,
+) -> Result<Vec<u8>, String> {
     let root = config
         .as_object()
         .ok_or_else(|| "uni-api configuration must be a mapping".to_owned())?;
@@ -581,7 +602,7 @@ pub fn compile_snapshot_bytes(raw: &[u8], database_disabled: bool) -> Result<Vec
         "preferences": root.get("preferences").cloned().unwrap_or_else(|| json!({})),
         "api_keys": api_keys,
         "providers": providers,
-        "api_config": config,
+        "api_config": raw_config,
     });
     let mut revision_payload = snapshot.clone();
     revision_payload
@@ -862,11 +883,33 @@ fn compile_api_key(value: &Value, _database_disabled: bool) -> Option<Value> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let enabled = item
+        .get("enabled")
+        .or_else(|| preferences.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let expires_at = item
+        .get("expires_at")
+        .or_else(|| preferences.get("expires_at"))
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_f64().filter(|v| v.is_finite()).map(|v| v as i64))
+                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .filter(|ts| *ts > 0);
+    let role = item
+        .get("role")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
     Some(json!({
         "token": token,
         "model_order": item.get("model_order").and_then(Value::as_array).cloned().unwrap_or_default(),
         "model_rules": model_rules,
-        "role": item.get("role").and_then(Value::as_str).unwrap_or_else(|| token.get(..8).unwrap_or(&token)),
+        "role": role,
+        "enabled": enabled,
+        "expires_at": expires_at,
         "weights": weights,
         "preferences": preferences,
         "native_paid_state_safe": true,
@@ -1199,5 +1242,35 @@ api_keys:
         assert_eq!(value["providers"][0]["api"], "AKIA_TEST");
         assert_eq!(value["providers"][1]["api"], "__vertex_oauth__");
         assert_eq!(value["providers"][0]["aws_secret_key"], "secret");
+    }
+
+    #[test]
+    fn compiles_api_key_enabled_expires_and_preserves_env_placeholders() {
+        let raw = br#"
+providers:
+  - provider: p
+    base_url: https://example.com/v1
+    api: ${UNI_TEST_ENV_PLACEHOLDER}
+    model: [m]
+api_keys:
+  - api: sk-admin-lookalike
+    enabled: false
+    expires_at: 1800000000
+    model: [p/m]
+  - api: sk-real-admin
+    role: admin
+    model: [all]
+"#;
+        let bytes = compile_snapshot_bytes(raw, true).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["api_keys"][0]["enabled"], false);
+        assert_eq!(value["api_keys"][0]["expires_at"], 1_800_000_000);
+        assert_eq!(value["api_keys"][0]["role"], "");
+        assert_eq!(value["api_keys"][1]["enabled"], true);
+        assert_eq!(value["api_keys"][1]["role"], "admin");
+        assert_eq!(
+            value["api_config"]["providers"][0]["api"],
+            "${UNI_TEST_ENV_PLACEHOLDER}"
+        );
     }
 }

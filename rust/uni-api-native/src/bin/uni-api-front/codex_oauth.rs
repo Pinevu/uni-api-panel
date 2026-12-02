@@ -76,7 +76,7 @@ impl CodexOAuthManager {
     /// Generate a PKCE-protected authorization URL for logging into Codex/OpenAI.
     pub async fn start_oauth(&self) -> (String, String) {
         let (verifier, challenge) = generate_pkce();
-        let state = format!("cx{:x}{:x}", unix_millis(), std::process::id());
+        let state = generate_codex_state();
         {
             let mut sessions = self.sessions.lock().await;
             let now = unix_seconds();
@@ -431,9 +431,14 @@ impl CodexOAuthManager {
         if let Some(parent) = self.store_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
+        let seq = {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        };
         let temporary = self
             .store_path
-            .with_extension(format!("tmp.{}", std::process::id()));
+            .with_extension(format!("tmp.{}.{seq}", std::process::id()));
         if tokio::fs::write(&temporary, encoded).await.is_err() {
             return;
         }
@@ -498,18 +503,40 @@ fn urlencoding_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+fn generate_codex_state() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let mut bytes = [0u8; 16];
+    if SystemRandom::new().fill(&mut bytes).is_ok() {
+        let mut out = String::with_capacity(34);
+        out.push_str("cx");
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        return out;
+    }
+    format!("cx{:x}{:x}", unix_millis(), std::process::id())
+}
+
 fn generate_pkce() -> (String, String) {
+    use ring::rand::{SecureRandom, SystemRandom};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static PKCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-    let seed = format!(
-        "{:x}-{:x}-{:x}-codex-pkce-oauth",
-        unix_millis(),
-        std::process::id(),
-        PKCE_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    let verifier = URL_SAFE_NO_PAD.encode(Sha256::digest(seed.as_bytes()));
+    let mut random_bytes = [0u8; 32];
+    let verifier = if SystemRandom::new().fill(&mut random_bytes).is_ok() {
+        URL_SAFE_NO_PAD.encode(random_bytes)
+    } else {
+        let seed = format!(
+            "{:x}-{:x}-{:x}-codex-pkce-oauth",
+            unix_millis(),
+            std::process::id(),
+            PKCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        URL_SAFE_NO_PAD.encode(Sha256::digest(seed.as_bytes()))
+    };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     (verifier, challenge)
 }

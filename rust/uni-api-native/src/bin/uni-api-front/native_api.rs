@@ -1,16 +1,59 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::{to_bytes, Body};
 use axum::extract::Request;
-use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use serde_json::{json, Value};
 
+use crate::persistence::RequestLogFilter;
 use crate::proxy::{json_error, AppState};
 
 const MODEL_CREATED: u64 = 1_720_524_448_858;
+const FETCH_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
+const FETCH_MODELS_MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BATCH_QUOTA_ACCOUNTS: usize = 50;
+
+pub fn known_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/healthz"
+            | "/health"
+            | "/v1/auth/verify"
+            | "/v1/observability/runtime"
+            | "/v1/models"
+            | "/v1/generate-api-key"
+            | "/v1/stats"
+            | "/v1/stats/timeseries"
+            | "/v1/request_logs"
+            | "/v1/token_usage"
+            | "/v1/channel_key_rankings"
+            | "/v1/api_keys_states"
+            | "/v1/api_config"
+            | "/v1/api_config/update"
+            | "/v1/add_credits"
+            | "/v1/channels/fetch_models"
+            | "/v1/channels/test"
+            | "/v1/oauth/antigravity/start"
+            | "/v1/oauth/antigravity/exchange"
+            | "/v1/oauth/antigravity/import"
+            | "/v1/oauth/antigravity/quota"
+            | "/v1/oauth/codex/start"
+            | "/v1/oauth/codex/exchange"
+            | "/v1/oauth/codex/import"
+            | "/openapi.json"
+            | "/favicon.ico"
+            | "/manifest.json"
+            | "/icon-512.png"
+            | "/apple-touch-icon.png"
+            | "/apple-touch-icon-precomposed.png"
+            | "/docs"
+            | "/redoc"
+            | "/docs/markdown"
+    )
+}
 
 pub async fn handle(
     state: &AppState,
@@ -21,44 +64,78 @@ pub async fn handle(
 ) -> Option<Response<Body>> {
     let path = request_path.trim_end_matches('/');
     let path = if path.is_empty() { "/" } else { path };
-    let mut response = match (method, path) {
-        (&Method::GET, "/healthz") => Some(json_response(
+    let is_head = *method == Method::HEAD;
+    let effective_method = if is_head
+        && matches!(
+            path,
+            "/" | "/healthz"
+                | "/health"
+                | "/favicon.ico"
+                | "/manifest.json"
+                | "/icon-512.png"
+                | "/apple-touch-icon.png"
+                | "/apple-touch-icon-precomposed.png"
+        ) {
+        &Method::GET
+    } else {
+        method
+    };
+    let mut response = match (effective_method, path) {
+        (&Method::GET, "/healthz") | (&Method::GET, "/health") => Some(json_response(
             StatusCode::OK,
             json!({"status":"ok","version": app_version()}),
         )),
+        (&Method::GET, "/v1/auth/verify") => Some(auth_verify_response(state, headers).await),
         (&Method::GET, "/v1/observability/runtime") => {
-            let (api_keys, providers, models) =
-                state.native_responses_config.runtime_counts().await;
-            let details = state.runtime_observability().await;
-            Some(json_response(
-                StatusCode::OK,
-                json!({
-                    "runtime": "rust",
-                    "python_compat_enabled": state.python_compat_enabled,
-                    "configuration_ready": state.native_responses_config.is_ready().await,
-                    "database_disabled": state.persistence.disabled(),
-                    "persistence": if state.persistence.disabled() { "disabled" } else { "rust" },
-                    "api_key_count": api_keys,
-                    "provider_count": providers,
-                    "model_count": models,
-                    "resource_governor":details.get("resource_governor").cloned().unwrap_or(Value::Null),
-                    "idempotency":details.get("idempotency").cloned().unwrap_or(Value::Null),
-                    "upstream_http_clients":details.get("upstream_http_clients").cloned().unwrap_or(Value::Null),
-                }),
-            ))
+            if let Err(error_resp) = require_admin(state, headers).await {
+                Some(error_resp)
+            } else {
+                let (api_keys, providers, models) =
+                    state.native_responses_config.runtime_counts().await;
+                let details = state.runtime_observability().await;
+                let uptime_seconds = unix_seconds().saturating_sub(state.started_unix).max(0);
+                let mut resp = json_response(
+                    StatusCode::OK,
+                    json!({
+                        "version": app_version(),
+                        "uptime_seconds": uptime_seconds,
+                        "runtime": "rust",
+                        "python_compat_enabled": state.python_compat_enabled,
+                        "configuration_ready": state.native_responses_config.is_ready().await,
+                        "database_disabled": state.persistence.disabled(),
+                        "persistence": if state.persistence.disabled() { "disabled" } else { "rust" },
+                        "api_key_count": api_keys,
+                        "provider_count": providers,
+                        "model_count": models,
+                        "resource_governor": details.get("resource_governor").cloned().unwrap_or(Value::Null),
+                        "idempotency": details.get("idempotency").cloned().unwrap_or(Value::Null),
+                        "upstream_http_clients": details.get("upstream_http_clients").cloned().unwrap_or(Value::Null),
+                    }),
+                );
+                resp.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static("no-store"));
+                Some(resp)
+            }
         }
         (&Method::GET, "/v1/models") => Some(models_response(state, uri, headers).await),
         (&Method::GET, "/v1/generate-api-key") => {
-            if let Err(error) = state.native_responses_config.authorize(headers).await {
-                Some(json_error(error.status, &error.message))
+            if let Err(error_resp) = require_admin(state, headers).await {
+                Some(error_resp)
             } else {
-                Some(json_response(
+                let mut resp = json_response(
                     StatusCode::OK,
                     json!({"api_key": generate_api_key()}),
-                ))
+                );
+                resp.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static("no-store"));
+                Some(resp)
             }
         }
         (&Method::GET, "/v1/stats") => Some(stats_response(state, uri, headers).await),
+        (&Method::GET, "/v1/stats/timeseries") => {
+            Some(stats_timeseries_response(state, uri, headers).await)
+        }
+        (&Method::GET, "/v1/request_logs") => Some(request_logs_response(state, uri, headers).await),
         (&Method::GET, "/v1/token_usage") => Some(token_usage_response(state, uri, headers).await),
         (&Method::GET, "/v1/channel_key_rankings") => {
             Some(channel_rankings_response(state, uri, headers).await)
@@ -68,15 +145,23 @@ pub async fn handle(
         }
         (&Method::GET, "/v1/api_config") => Some(api_config_response(state, headers).await),
         (&Method::GET, "/openapi.json") => Some(json_response(StatusCode::OK, openapi_document())),
-        (&Method::GET, "/favicon.ico") => Some(binary_response(
-            "image/x-icon",
+        (&Method::GET, "/favicon.ico") => Some(cached_binary_response(
+            "image/png",
             include_bytes!("../../../../../static/favicon.ico"),
         )),
-        (&Method::GET, "/apple-touch-icon.png") => Some(binary_response(
+        (&Method::GET, "/manifest.json") => Some(cached_text_response(
+            "application/manifest+json; charset=utf-8",
+            include_str!("../../../../../static/manifest.json"),
+        )),
+        (&Method::GET, "/icon-512.png") => Some(cached_binary_response(
+            "image/png",
+            include_bytes!("../../../../../static/icon-512.png"),
+        )),
+        (&Method::GET, "/apple-touch-icon.png") => Some(cached_binary_response(
             "image/png",
             include_bytes!("../../../../../static/apple-touch-icon.png"),
         )),
-        (&Method::GET, "/apple-touch-icon-precomposed.png") => Some(binary_response(
+        (&Method::GET, "/apple-touch-icon-precomposed.png") => Some(cached_binary_response(
             "image/png",
             include_bytes!("../../../../../static/apple-touch-icon-precomposed.png"),
         )),
@@ -90,14 +175,24 @@ pub async fn handle(
             "text/html; charset=utf-8",
             r#"<!doctype html><meta charset="utf-8"><title>uni-api</title><script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"><div id="swagger"></div><script>SwaggerUIBundle({url:'/openapi.json',dom_id:'#swagger'})</script>"#,
         )),
-        (&Method::GET, "/") => Some(text_response(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            include_str!("../../../../../static/index.html"),
-        )),
+        (&Method::GET, "/") => {
+            let mut resp = text_response(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                include_str!("../../../../../static/index.html"),
+            );
+            resp.headers_mut()
+                .insert("x-frame-options", HeaderValue::from_static("DENY"));
+            resp.headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-cache"));
+            Some(resp)
+        }
         _ => None,
     };
     if let Some(response) = response.as_mut() {
+        if is_head {
+            *response.body_mut() = Body::empty();
+        }
         insert_request_id(response.headers_mut(), headers);
         response
             .headers_mut()
@@ -113,6 +208,7 @@ pub fn supports_mutation(method: &Method, path: &str) -> bool {
             "/v1/api_config/update"
                 | "/v1/add_credits"
                 | "/v1/channels/fetch_models"
+                | "/v1/channels/test"
                 | "/v1/oauth/antigravity/start"
                 | "/v1/oauth/antigravity/exchange"
                 | "/v1/oauth/antigravity/import"
@@ -124,6 +220,20 @@ pub fn supports_mutation(method: &Method, path: &str) -> bool {
 }
 
 pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Body> {
+    let headers = request.headers().clone();
+    let mut response = handle_mutation_inner(state, request).await;
+    insert_request_id(response.headers_mut(), &headers);
+    response
+        .headers_mut()
+        .insert("x-uni-api-runtime", HeaderValue::from_static("rust"));
+    response
+        .headers_mut()
+        .entry("cache-control")
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<Body> {
     let path = request.uri().path().trim_end_matches('/').to_owned();
     let headers = request.headers().clone();
     if let Err(response) = require_admin(state, &headers).await {
@@ -174,10 +284,37 @@ pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Bod
             }
         }
         "/v1/add_credits" => {
-            let paid_key = query_value(request.uri(), "paid_key").unwrap_or_default();
-            let amount = query_value(request.uri(), "amount")
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(0.0);
+            let mut paid_key = query_value(request.uri(), "paid_key").unwrap_or_default();
+            let mut amount = query_value(request.uri(), "amount")
+                .and_then(|value| value.parse::<f64>().ok());
+            if paid_key.is_empty() || amount.is_none() {
+                if let Ok(body) = to_bytes(request.into_body(), 64 * 1024).await {
+                    if let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&body) {
+                        if paid_key.is_empty() {
+                            if let Some(k) = obj.get("paid_key").and_then(Value::as_str) {
+                                paid_key = k.trim().to_owned();
+                            }
+                        }
+                        if amount.is_none() {
+                            amount = obj
+                                .get("amount")
+                                .and_then(Value::as_f64)
+                                .or_else(|| {
+                                    obj.get("amount")
+                                        .and_then(Value::as_str)
+                                        .and_then(|s| s.parse::<f64>().ok())
+                                });
+                        }
+                    }
+                }
+            }
+            let amount = amount.unwrap_or(0.0);
+            if paid_key.is_empty() {
+                return json_error(StatusCode::BAD_REQUEST, "paid_key is required");
+            }
+            if !amount.is_finite() || amount.abs() > 1_000_000.0 {
+                return json_error(StatusCode::BAD_REQUEST, "amount is out of valid range");
+            }
             match state.config_publisher.add_credits(&paid_key, amount).await {
                 Ok(credits) => {
                     let _ = state.native_responses_config.refresh().await;
@@ -193,129 +330,39 @@ pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Bod
             }
         }
         "/v1/channels/fetch_models" => {
-            let limit: usize = std::env::var("RUST_ADMIN_CONFIG_MAX_BYTES")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|v| *v > 0)
-                .unwrap_or(16 * 1024 * 1024);
-            let body = match to_bytes(request.into_body(), limit).await {
-                Ok(b) => b,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        &format!("Body too large: {e}"),
-                    )
-                }
+            let params = match read_json_object(request, 1024 * 1024).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
             };
-            let params = match serde_json::from_slice::<Value>(&body) {
-                Ok(Value::Object(o)) => o,
-                Ok(_) => {
-                    return json_error(StatusCode::BAD_REQUEST, "Body must be a JSON object")
-                }
-                Err(e) => {
-                    return json_error(StatusCode::BAD_REQUEST, &format!("Invalid JSON: {e}"))
-                }
-            };
-            let base_url = match params.get("base_url").and_then(|v| v.as_str()) {
-                Some(s) if !s.is_empty() => s.trim().to_owned(),
-                _ => {
-                    return json_error(StatusCode::BAD_REQUEST, "base_url is required")
-                }
+            let base_url = match params.get("base_url").and_then(Value::as_str) {
+                Some(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                _ => return json_error(StatusCode::BAD_REQUEST, "base_url is required"),
             };
             let key = params
                 .get("key")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
+                .trim()
                 .to_owned();
-            let url = base_url
-                .trim_end_matches('/')
-                .replace("/chat/completions", "")
-                .replace("/completions", "")
-                .replace("/models", "")
-                .trim_end_matches('/')
-                .to_owned();
-            let models_url = if url.ends_with("/v1") {
-                format!("{url}/models")
-            } else {
-                format!("{url}/v1/models")
-            };
-            let client = match state.upstream_client(None, false, None).await {
-                Ok(c) => c,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        &format!("Client build failed: {e}"),
-                    )
+            let proxy = params
+                .get("proxy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let custom_headers = params.get("headers").and_then(Value::as_object);
+            match probe_upstream_models(state, &base_url, &key, proxy, custom_headers).await {
+                Ok((models, latency_ms)) => {
+                    json_response(StatusCode::OK, json!({"models": models, "latency_ms": latency_ms}))
                 }
-            };
-            let mut req_builder = client.get(&models_url);
-            if !key.is_empty() {
-                req_builder = req_builder.header(
-                    "Authorization",
-                    format!("Bearer {key}"),
-                );
+                Err((status, msg)) => json_error(status, &msg),
             }
-            let resp = match req_builder.send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("Upstream request failed: {e}"),
-                    )
-                }
+        }
+        "/v1/channels/test" => {
+            let params = match read_json_object(request, 1024 * 1024).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
             };
-            let status = resp.status();
-            if !status.is_success() {
-                return json_error(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("Upstream returned HTTP {status}"),
-                );
-            }
-            let text = match resp.text().await {
-                Ok(t) => t,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("Failed to read upstream response: {e}"),
-                    )
-                }
-            };
-            let parsed: Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("Invalid JSON from upstream: {e}"),
-                    )
-                }
-            };
-            let mut list: Vec<String> = Vec::new();
-            if let Some(data) = parsed.get("data").and_then(|v| v.as_array()) {
-                for item in data {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                        if !id.is_empty() {
-                            list.push(id.to_owned());
-                        }
-                    } else if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
-                        if !name.is_empty() {
-                            list.push(name.to_owned());
-                        }
-                    }
-                }
-            } else if let Some(models) = parsed.get("models").and_then(|v| v.as_array()) {
-                for item in models {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                        if !id.is_empty() {
-                            list.push(id.to_owned());
-                        } else if let Some(s) = item.as_str() {
-                            list.push(s.to_owned());
-                        }
-                    }
-                }
-            }
-            list.sort();
-            list.dedup();
-            json_response(StatusCode::OK, json!({"models": list}))
+            channel_test_response(state, &params).await
         }
         "/v1/oauth/antigravity/start" => {
             let state_value = crate::antigravity_oauth::random_state();
@@ -410,8 +457,7 @@ pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Bod
                 .get("proxy")
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty());
-            let oauth = crate::antigravity_oauth::AntigravityOAuth::new();
-            match oauth.resolve(&refresh_token, proxy).await {
+            match state.antigravity_oauth.resolve(&refresh_token, proxy).await {
                 Ok(access_token) => {
                     let email = crate::antigravity_oauth::AntigravityOAuth::fetch_email(
                         &access_token,
@@ -455,10 +501,10 @@ pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Bod
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty());
 
-            // Multi-account channels ask for every account in one round trip.
+            // Multi-account channels ask for every account concurrently.
             if let Some(list) = params.get("accounts").and_then(Value::as_array) {
-                let mut reports = Vec::new();
-                for entry in list {
+                let mut tasks = Vec::new();
+                for entry in list.iter().take(MAX_BATCH_QUOTA_ACCOUNTS) {
                     let email = entry
                         .get("email")
                         .and_then(Value::as_str)
@@ -468,40 +514,46 @@ pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Bod
                         .get("refresh_token")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
-                        .trim();
+                        .trim()
+                        .to_owned();
                     let project = entry
                         .get("project_id")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
-                        .trim();
+                        .trim()
+                        .to_owned();
                     let account_proxy = entry
                         .get("proxy")
                         .and_then(Value::as_str)
                         .filter(|value| !value.trim().is_empty())
-                        .or(proxy);
+                        .or(proxy)
+                        .map(str::to_owned);
                     if refresh_token.is_empty() {
                         continue;
                     }
-                    match crate::antigravity_oauth::AntigravityOAuth::fetch_quota(
-                        refresh_token,
-                        project,
-                        account_proxy,
-                    )
-                    .await
-                    {
-                        Ok(report) => {
-                            let mut value = quota_report_json(&report);
-                            value["email"] = json!(email);
-                            value["ok"] = json!(true);
-                            reports.push(value);
+                    tasks.push(async move {
+                        match crate::antigravity_oauth::AntigravityOAuth::fetch_quota(
+                            &refresh_token,
+                            &project,
+                            account_proxy.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(report) => {
+                                let mut value = quota_report_json(&report);
+                                value["email"] = json!(email);
+                                value["ok"] = json!(true);
+                                value
+                            }
+                            Err(error) => json!({
+                                "email": email,
+                                "ok": false,
+                                "error": error,
+                            }),
                         }
-                        Err(error) => reports.push(json!({
-                            "email": email,
-                            "ok": false,
-                            "error": error,
-                        })),
-                    }
+                    });
                 }
+                let reports = futures_util::future::join_all(tasks).await;
                 return json_response(StatusCode::OK, json!({ "accounts": reports }));
             }
 
@@ -546,7 +598,13 @@ pub async fn handle_mutation(state: &AppState, request: Request) -> Response<Bod
             let raw_code = params.get("code").and_then(Value::as_str);
 
             let (code, parsed_state) = if let Some(url_str) = callback_url {
-                let parsed = url::Url::parse(url_str).ok();
+                let trimmed = url_str.trim();
+                let normalized = if trimmed.contains("://") {
+                    trimmed.to_owned()
+                } else {
+                    format!("http://{trimmed}")
+                };
+                let parsed = url::Url::parse(&normalized).ok();
                 let c = parsed.as_ref().and_then(|u| {
                     u.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.into_owned())
                 });
@@ -858,13 +916,451 @@ fn channel_rename(patch: &Value) -> Option<(String, String)> {
     (!from.is_empty() && !to.is_empty() && from != to).then_some((from, to))
 }
 
+async fn auth_verify_response(state: &AppState, headers: &HeaderMap) -> Response<Body> {
+    let auth = match state.native_responses_config.authorize(headers).await {
+        Ok(auth) => auth,
+        Err(error) => return json_error(error.status, &error.message),
+    };
+    let is_admin = is_admin_auth(&auth.api_key.role, auth.api_key_count);
+    let display_role = if auth.api_key.role.trim().is_empty() {
+        if is_admin { "admin" } else { "user" }
+    } else {
+        auth.api_key.role.as_ref()
+    };
+    let mut resp = json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "role": display_role,
+            "is_admin": is_admin,
+            "version": app_version(),
+            "database_disabled": state.persistence.disabled(),
+        }),
+    );
+    resp.headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn stats_timeseries_response(
+    state: &AppState,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Response<Body> {
+    if let Err(response) = require_admin(state, headers).await {
+        return response;
+    }
+    let hours = query_value(uri, "hours")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(168)
+        .clamp(1, 720);
+    match state.persistence.timeseries(hours).await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => json_error(StatusCode::SERVICE_UNAVAILABLE, &error),
+    }
+}
+
+async fn request_logs_response(
+    state: &AppState,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Response<Body> {
+    if let Err(response) = require_admin(state, headers).await {
+        return response;
+    }
+    let filter = RequestLogFilter {
+        hours: query_value(uri, "hours")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(168),
+        limit: query_value(uri, "limit")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(50),
+        offset: query_value(uri, "offset")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0),
+        provider: query_value(uri, "provider"),
+        model: query_value(uri, "model"),
+        endpoint: query_value(uri, "endpoint"),
+        search: query_value(uri, "search"),
+    };
+    match state.persistence.request_logs(filter).await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => json_error(StatusCode::SERVICE_UNAVAILABLE, &error),
+    }
+}
+
+fn normalize_models_url(base_url: &str) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let mut parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid base_url: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("base_url must use http or https".into());
+    }
+    let mut path = parsed.path().trim_end_matches('/').to_owned();
+    for suffix in [
+        "/chat/completions",
+        "/completions",
+        "/responses/compact",
+        "/responses",
+        "/messages",
+        "/models",
+    ] {
+        if let Some(stripped) = path.strip_suffix(suffix) {
+            path = stripped.trim_end_matches('/').to_owned();
+            break;
+        }
+    }
+    let next_path = if path.ends_with("/v1")
+        || path.ends_with("/v1beta")
+        || path.ends_with("/v1alpha")
+        || path.contains("/v1beta/")
+    {
+        format!("{path}/models")
+    } else if path.is_empty() {
+        "/v1/models".to_owned()
+    } else {
+        format!("{path}/v1/models")
+    };
+    parsed.set_path(&next_path);
+    Ok(parsed.to_string())
+}
+
+fn extract_models_from_payload(parsed: &Value) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    if let Some(data) = parsed.get("data").and_then(Value::as_array) {
+        for item in data {
+            if let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                list.push(id.to_owned());
+            } else if let Some(name) = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|s| s.trim_start_matches("models/"))
+                .filter(|s| !s.is_empty())
+            {
+                list.push(name.to_owned());
+            } else if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
+                list.push(s.to_owned());
+            }
+        }
+    } else if let Some(models) = parsed.get("models").and_then(Value::as_array) {
+        for item in models {
+            if let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                list.push(id.to_owned());
+            } else if let Some(name) = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|s| s.trim_start_matches("models/"))
+                .filter(|s| !s.is_empty())
+            {
+                list.push(name.to_owned());
+            } else if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
+                list.push(s.to_owned());
+            }
+        }
+    }
+    list.sort();
+    list.dedup();
+    list
+}
+
+async fn probe_upstream_models(
+    state: &AppState,
+    base_url: &str,
+    key: &str,
+    proxy: Option<&str>,
+    custom_headers: Option<&serde_json::Map<String, Value>>,
+) -> Result<(Vec<String>, u64), (StatusCode, String)> {
+    let models_url = normalize_models_url(base_url).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let client = state
+        .upstream_client(proxy, false, Some(Duration::from_secs(10)))
+        .await
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, format!("Client build failed: {e}")))?;
+    let lower_url = models_url.to_ascii_lowercase();
+    let is_gemini = lower_url.contains("generativelanguage.googleapis.com");
+    let is_anthropic = lower_url.contains("api.anthropic.com");
+    let request_url = if is_gemini && !key.is_empty() && !models_url.contains("key=") {
+        let sep = if models_url.contains('?') { '&' } else { '?' };
+        format!(
+            "{models_url}{sep}key={}",
+            url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>()
+        )
+    } else {
+        models_url
+    };
+    let mut req_builder = client.get(&request_url).timeout(FETCH_MODELS_TIMEOUT);
+    if !key.is_empty() {
+        if is_anthropic {
+            req_builder = req_builder
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01");
+        } else if !is_gemini {
+            req_builder = req_builder.header("Authorization", format!("Bearer {key}"));
+        }
+    }
+    if let Some(hdrs) = custom_headers {
+        for (name, value) in hdrs {
+            if let (Ok(hn), Some(val_str)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                value.as_str(),
+            ) {
+                if let Ok(hv) = HeaderValue::from_str(val_str) {
+                    req_builder = req_builder.header(hn, hv);
+                }
+            }
+        }
+    }
+    let started = Instant::now();
+    let mut resp = req_builder
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Upstream request failed: {e}")))?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("Upstream returned HTTP {status}"),
+        ));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed to read upstream response: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > FETCH_MODELS_MAX_BYTES {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "Upstream response exceeded 4 MiB limit".into(),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let parsed: Value = serde_json::from_slice(&buf)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Invalid JSON from upstream: {e}")))?;
+    Ok((extract_models_from_payload(&parsed), latency_ms))
+}
+
+async fn channel_test_response(
+    state: &AppState,
+    params: &serde_json::Map<String, Value>,
+) -> Response<Body> {
+    let provider_name = params
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(name) = provider_name {
+        let Some(snapshot) = state.native_responses_config.snapshot().await else {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "Runtime configuration is not ready");
+        };
+        let Some(provider) = snapshot.providers_by_name.get(name) else {
+            return json_error(StatusCode::NOT_FOUND, "Provider not found");
+        };
+        let proxy = provider
+            .preferences
+            .get("proxy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let engine = provider.engine.as_ref();
+        let auth_mode = provider
+            .preferences
+            .get("auth_mode")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let has_ag_oauth = provider
+            .preferences
+            .get("oauth_accounts")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+            || provider
+                .preferences
+                .get("antigravity_accounts")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty())
+            || provider
+                .preferences
+                .get("oauth")
+                .and_then(|o| o.get("project_id"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+        let has_codex_oauth = provider
+            .preferences
+            .get("oauth")
+            .and_then(|o| o.get("account_id").or_else(|| o.get("chatgpt_account_id")))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if engine == "antigravity" || auth_mode == "antigravity_oauth" || has_ag_oauth {
+            let started = Instant::now();
+            let rt = provider
+                .preferences
+                .get("oauth_accounts")
+                .or_else(|| provider.preferences.get("antigravity_accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|a| a.get("refresh_token"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    provider
+                        .preferences
+                        .get("oauth")
+                        .and_then(|o| o.get("refresh_token"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| provider.api_keys.first().map(String::as_str))
+                .unwrap_or_default();
+            if rt.is_empty() || rt == "oauth" {
+                return json_response(
+                    StatusCode::OK,
+                    json!({"ok": false, "latency_ms": 0, "error": "未配置 OAuth 凭据"}),
+                );
+            }
+            return match state.antigravity_oauth.resolve(rt, proxy).await {
+                Ok(_) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "status": 200,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "model_count": provider.models.len(),
+                        "message": "Antigravity OAuth 令牌刷新成功"
+                    }),
+                ),
+                Err(err) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "error": err,
+                    }),
+                ),
+            };
+        }
+        if engine == "codex" || auth_mode == "codex_oauth" || has_codex_oauth {
+            let started = Instant::now();
+            let rt = provider
+                .preferences
+                .get("codex_accounts")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|a| a.get("refresh_token"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    provider
+                        .preferences
+                        .get("oauth")
+                        .and_then(|o| o.get("refresh_token"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| {
+                    provider.api_keys.first().map(|raw| {
+                        raw.split_once(',').map(|(_, tok)| tok).unwrap_or(raw.as_str())
+                    })
+                })
+                .unwrap_or_default();
+            if rt.is_empty() {
+                return json_response(
+                    StatusCode::OK,
+                    json!({"ok": false, "latency_ms": 0, "error": "未配置 Codex OAuth 凭据"}),
+                );
+            }
+            return match state.codex_oauth.import_refresh_token(rt, proxy).await {
+                Ok(_) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "status": 200,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "model_count": provider.models.len(),
+                        "message": "Codex OAuth 令牌校验成功"
+                    }),
+                ),
+                Err(err) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "error": err,
+                    }),
+                ),
+            };
+        }
+        let key = provider
+            .api_keys
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default();
+        let custom_headers = provider.preferences.get("headers").and_then(Value::as_object);
+        return match probe_upstream_models(
+            state,
+            provider.base_url.as_ref(),
+            key,
+            proxy,
+            custom_headers,
+        )
+        .await
+        {
+            Ok((models, latency_ms)) => json_response(
+                StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "status": 200,
+                    "latency_ms": latency_ms,
+                    "model_count": models.len(),
+                    "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                }),
+            ),
+            Err((status, error)) => json_response(
+                StatusCode::OK,
+                json!({
+                    "ok": false,
+                    "status": status.as_u16(),
+                    "error": error,
+                }),
+            ),
+        };
+    }
+
+    let base_url = match params.get("base_url").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() => s.trim(),
+        _ => return json_error(StatusCode::BAD_REQUEST, "provider or base_url is required"),
+    };
+    let key = params.get("key").and_then(Value::as_str).unwrap_or("");
+    let proxy = params
+        .get("proxy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let custom_headers = params.get("headers").and_then(Value::as_object);
+    match probe_upstream_models(state, base_url, key, proxy, custom_headers).await {
+        Ok((models, latency_ms)) => json_response(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "status": 200,
+                "latency_ms": latency_ms,
+                "model_count": models.len(),
+                "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+            }),
+        ),
+        Err((status, error)) => json_response(
+            StatusCode::OK,
+            json!({
+                "ok": false,
+                "status": status.as_u16(),
+                "error": error,
+            }),
+        ),
+    }
+}
+
 async fn token_usage_response(state: &AppState, uri: &Uri, headers: &HeaderMap) -> Response<Body> {
     let auth = match state.native_responses_config.authorize(headers).await {
         Ok(auth) => auth,
         Err(error) => return json_error(error.status, &error.message),
     };
-    let is_admin =
-        auth.api_key.role.to_ascii_lowercase().contains("admin") || auth.api_key_count == 1;
+    let is_admin = is_admin_auth(&auth.api_key.role, auth.api_key_count);
     let requested_key = query_value(uri, "api_key_param");
     let filter_key = if is_admin {
         requested_key.as_deref()
@@ -921,12 +1417,25 @@ async fn api_config_response(state: &AppState, headers: &HeaderMap) -> Response<
         return response;
     }
     match state.native_responses_config.api_config().await {
-        Some(config) => json_response(StatusCode::OK, json!({"api_config":config})),
+        Some(config) => {
+            let mut resp = json_response(StatusCode::OK, json!({"api_config":config}));
+            resp.headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            resp
+        }
         None => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Runtime configuration is not ready",
         ),
     }
+}
+
+fn is_admin_auth(role: &str, api_key_count: usize) -> bool {
+    let normalized = role.trim().to_ascii_lowercase();
+    if normalized == "admin" {
+        return true;
+    }
+    api_key_count == 1 && normalized != "user"
 }
 
 async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), Response<Body>> {
@@ -935,7 +1444,7 @@ async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), Resp
         .authorize(headers)
         .await
         .map_err(|error| json_error(error.status, &error.message))?;
-    if auth.api_key_count > 1 && !auth.api_key.role.to_ascii_lowercase().contains("admin") {
+    if !is_admin_auth(&auth.api_key.role, auth.api_key_count) {
         return Err(json_error(StatusCode::FORBIDDEN, "Permission denied"));
     }
     Ok(())
@@ -967,21 +1476,48 @@ fn parse_datetime(value: &str) -> Option<i64> {
     if let Ok(value) = value.parse::<f64>() {
         return value.is_finite().then_some(value as i64);
     }
-    let value = value.trim_end_matches('Z');
-    let (date, raw_time) = value.split_once('T').or_else(|| value.split_once(' '))?;
-    let mut time = raw_time.split('+').next().unwrap_or(raw_time);
-    if let Some(index) = time.rfind('-').filter(|index| *index > 2) {
-        time = &time[..index];
-    }
+    let trimmed = value.trim();
+    let trimmed = trimmed.strip_suffix('Z').or_else(|| trimmed.strip_suffix('z')).unwrap_or(trimmed);
+    let (date, raw_time) = trimmed.split_once('T').or_else(|| trimmed.split_once(' '))?;
+    let (time_part, offset_secs) = if let Some((t, off)) = raw_time.split_once('+') {
+        (t, parse_tz_offset(off)?)
+    } else if let Some(index) = raw_time.rfind('-').filter(|index| *index > 2) {
+        (&raw_time[..index], -parse_tz_offset(&raw_time[index + 1..])?)
+    } else {
+        (raw_time, 0)
+    };
     let mut date = date
         .split('-')
         .filter_map(|value| value.parse::<i64>().ok());
     let (year, month, day) = (date.next()?, date.next()?, date.next()?);
-    let mut time = time.split(':');
+    let mut time = time_part.split(':');
     let hour = time.next()?.parse::<i64>().ok()?;
     let minute = time.next()?.parse::<i64>().ok()?;
-    let second = time.next()?.split('.').next()?.parse::<i64>().ok()?;
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+    let second = time
+        .next()
+        .unwrap_or("0")
+        .split('.')
+        .next()?
+        .parse::<i64>()
+        .ok()?;
+    Some(
+        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
+            - offset_secs,
+    )
+}
+
+fn parse_tz_offset(raw: &str) -> Option<i64> {
+    let clean = raw.trim();
+    let (h, m) = if let Some((h, m)) = clean.split_once(':') {
+        (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
+    } else if clean.len() == 4 {
+        (clean[..2].parse::<i64>().ok()?, clean[2..].parse::<i64>().ok()?)
+    } else if clean.len() == 2 {
+        (clean.parse::<i64>().ok()?, 0)
+    } else {
+        return None;
+    };
+    Some(h * 3600 + m * 60)
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -1046,8 +1582,28 @@ fn text_response(
     (status, [("content-type", content_type)], value).into_response()
 }
 
-fn binary_response(content_type: &'static str, value: &'static [u8]) -> Response<Body> {
-    (StatusCode::OK, [("content-type", content_type)], value).into_response()
+fn cached_text_response(content_type: &'static str, value: &'static str) -> Response<Body> {
+    (
+        StatusCode::OK,
+        [
+            ("content-type", content_type),
+            ("cache-control", "public, max-age=86400"),
+        ],
+        value,
+    )
+        .into_response()
+}
+
+fn cached_binary_response(content_type: &'static str, value: &'static [u8]) -> Response<Body> {
+    (
+        StatusCode::OK,
+        [
+            ("content-type", content_type),
+            ("cache-control", "public, max-age=86400"),
+        ],
+        value,
+    )
+        .into_response()
 }
 
 #[allow(dead_code)]
@@ -1077,7 +1633,19 @@ fn insert_request_id(output: &mut HeaderMap, input: &HeaderMap) {
 }
 
 fn generate_api_key() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
     use sha2::{Digest, Sha256};
+
+    let mut bytes = [0u8; 24];
+    if SystemRandom::new().fill(&mut bytes).is_ok() {
+        let mut out = String::with_capacity(51);
+        out.push_str("sk-");
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        return out;
+    }
     let mut hasher = Sha256::new();
     hasher.update(std::process::id().to_le_bytes());
     hasher.update(
@@ -1133,6 +1701,39 @@ mod tests {
     fn parses_unix_and_iso_time_ranges() {
         assert_eq!(parse_datetime("1700000000"), Some(1_700_000_000));
         assert_eq!(parse_datetime("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_datetime("1970-01-01T08:00:00+08:00"), Some(0));
+        assert_eq!(parse_datetime("1970-01-01T00:00:00-05:00"), Some(18_000));
+    }
+
+    #[test]
+    fn strict_admin_role_matching() {
+        assert!(is_admin_auth("admin", 3));
+        assert!(is_admin_auth("ADMIN", 3));
+        assert!(!is_admin_auth("non-admin", 3));
+        assert!(!is_admin_auth("user", 1));
+        assert!(is_admin_auth("", 1));
+    }
+
+    #[test]
+    fn normalizes_urls_and_extracts_all_model_formats() {
+        assert_eq!(
+            normalize_models_url("https://api.example.com/v1/chat/completions").unwrap(),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            normalize_models_url("https://api.example.com/v1/responses").unwrap(),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            extract_models_from_payload(&json!({
+                "models": [
+                    {"name": "models/gemini-2.5-pro"},
+                    {"id": "gpt-5.4"},
+                    "custom-model"
+                ]
+            })),
+            vec!["custom-model", "gemini-2.5-pro", "gpt-5.4"]
+        );
     }
 
     #[test]

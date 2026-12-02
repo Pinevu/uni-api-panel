@@ -54,6 +54,17 @@ pub struct ChannelStat {
     pub success: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RequestLogFilter {
+    pub hours: i64,
+    pub limit: i64,
+    pub offset: i64,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub endpoint: Option<String>,
+    pub search: Option<String>,
+}
+
 enum WriteEvent {
     Request(RequestStat),
     Channel(ChannelStat),
@@ -166,7 +177,15 @@ impl Persistence {
 
     pub async fn stats_summary(&self, hours: i64) -> Result<Value, String> {
         match self.backend.as_ref() {
-            Backend::Disabled => Ok(json!({"stats": {}})),
+            Backend::Disabled => Ok(json!({
+                "time_range": format!("Last {} hours", hours.max(1)),
+                "database_disabled": true,
+                "channel_model_success_rates": [],
+                "channel_success_rates": [],
+                "model_request_counts": [],
+                "endpoint_request_counts": [],
+                "ip_request_counts": [],
+            })),
             Backend::Sqlite { path } => {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || sqlite_stats_summary(&path, hours))
@@ -174,6 +193,54 @@ impl Persistence {
                     .map_err(|error| format!("join SQLite stats query: {error}"))?
             }
             Backend::Postgres { client } => postgres_stats_summary(client, hours).await,
+        }
+    }
+
+    pub async fn timeseries(&self, hours: i64) -> Result<Value, String> {
+        let hours = hours.clamp(1, 720);
+        let granularity = if hours <= 48 { "hour" } else { "day" };
+        match self.backend.as_ref() {
+            Backend::Disabled => Ok(json!({
+                "granularity": granularity,
+                "hours": hours,
+                "database_disabled": true,
+                "buckets": [],
+            })),
+            Backend::Sqlite { path } => {
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || sqlite_timeseries(&path, hours, granularity))
+                    .await
+                    .map_err(|error| format!("join SQLite timeseries query: {error}"))?
+            }
+            Backend::Postgres { client } => postgres_timeseries(client, hours, granularity).await,
+        }
+    }
+
+    pub async fn request_logs(&self, filter: RequestLogFilter) -> Result<Value, String> {
+        let filter = RequestLogFilter {
+            hours: filter.hours.clamp(1, 720),
+            limit: filter.limit.clamp(1, 200),
+            offset: filter.offset.max(0),
+            provider: filter.provider.filter(|v| !v.trim().is_empty()),
+            model: filter.model.filter(|v| !v.trim().is_empty()),
+            endpoint: filter.endpoint.filter(|v| !v.trim().is_empty()),
+            search: filter.search.filter(|v| !v.trim().is_empty()),
+        };
+        match self.backend.as_ref() {
+            Backend::Disabled => Ok(json!({
+                "logs": [],
+                "total": 0,
+                "limit": filter.limit,
+                "offset": filter.offset,
+                "database_disabled": true,
+            })),
+            Backend::Sqlite { path } => {
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || sqlite_request_logs(&path, &filter))
+                    .await
+                    .map_err(|error| format!("join SQLite request logs query: {error}"))?
+            }
+            Backend::Postgres { client } => postgres_request_logs(client, &filter).await,
         }
     }
 
@@ -576,9 +643,9 @@ fn sqlite_cache_rates(
     include_model: bool,
 ) -> Result<Vec<(String, String, i64, i64)>, String> {
     let sql = if include_model {
-        "SELECT provider, model, COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0) FROM request_stats WHERE timestamp >= datetime(?1, 'unixepoch') AND request_id IN (SELECT request_id FROM channel_stats WHERE success = 1) GROUP BY provider, model"
+        "SELECT provider, model, COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0) FROM request_stats WHERE timestamp >= datetime(?1, 'unixepoch') AND request_id IN (SELECT request_id FROM channel_stats WHERE success = 1 AND timestamp >= datetime(?1, 'unixepoch')) GROUP BY provider, model"
     } else {
-        "SELECT provider, '', COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0) FROM request_stats WHERE timestamp >= datetime(?1, 'unixepoch') AND request_id IN (SELECT request_id FROM channel_stats WHERE success = 1) GROUP BY provider"
+        "SELECT provider, '', COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0) FROM request_stats WHERE timestamp >= datetime(?1, 'unixepoch') AND request_id IN (SELECT request_id FROM channel_stats WHERE success = 1 AND timestamp >= datetime(?1, 'unixepoch')) GROUP BY provider"
     };
     let mut statement = connection
         .prepare(sql)
@@ -716,18 +783,21 @@ fn sqlite_token_usage(
     let connection = sqlite_connection(path)?;
     let mut statement = connection
         .prepare(
-            "SELECT api_key, model, SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens), COUNT(*) FROM request_stats WHERE (?1 IS NULL OR api_key = ?1) AND (?2 IS NULL OR model = ?2) AND (?3 IS NULL OR timestamp >= datetime(?3, 'unixepoch')) AND (?4 IS NULL OR timestamp < datetime(?4, 'unixepoch')) AND model IS NOT NULL AND model != '' GROUP BY api_key, model",
+            "SELECT api_key, model, COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(total_tokens), 0), COUNT(*), COALESCE(SUM(cached_tokens), 0), COALESCE(SUM((COALESCE(prompt_tokens, 0) * COALESCE(prompt_price, 0.0) + COALESCE(completion_tokens, 0) * COALESCE(completion_price, 0.0)) / 1000000.0), 0.0) FROM request_stats WHERE (?1 IS NULL OR api_key = ?1) AND (?2 IS NULL OR model = ?2) AND (?3 IS NULL OR timestamp >= datetime(?3, 'unixepoch')) AND (?4 IS NULL OR timestamp < datetime(?4, 'unixepoch')) AND model IS NOT NULL AND model != '' GROUP BY api_key, model",
         )
         .map_err(|error| format!("prepare SQLite token query: {error}"))?;
     let rows = statement
         .query_map(params![api_key, model, start_unix, end_unix], |row| {
+            let key = row.get::<_, Option<String>>(0)?.unwrap_or_default();
             Ok(json!({
-                "api_key_prefix": mask_key(&row.get::<_, String>(0)?),
-                "model": row.get::<_, String>(1)?,
+                "api_key_prefix": mask_key(&key),
+                "model": row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 "total_prompt_tokens": row.get::<_, Option<i64>>(2)?.unwrap_or(0),
                 "total_completion_tokens": row.get::<_, Option<i64>>(3)?.unwrap_or(0),
                 "total_tokens": row.get::<_, Option<i64>>(4)?.unwrap_or(0),
                 "request_count": row.get::<_, i64>(5)?,
+                "total_cached_tokens": row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                "estimated_cost": row.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
             }))
         })
         .map_err(|error| format!("query SQLite token usage: {error}"))?;
@@ -739,6 +809,115 @@ fn sqlite_token_usage(
             "start_datetime": start_unix,
             "end_datetime": end_unix,
         }
+    }))
+}
+
+fn sqlite_timeseries(path: &PathBuf, hours: i64, granularity: &str) -> Result<Value, String> {
+    let connection = sqlite_connection(path)?;
+    let cutoff = unix_seconds().saturating_sub(hours.saturating_mul(3600));
+    let fmt = if granularity == "hour" {
+        "%Y-%m-%dT%H:00:00Z"
+    } else {
+        "%Y-%m-%d"
+    };
+    let sql = format!(
+        "SELECT strftime('{fmt}', timestamp) AS bucket, COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cached_tokens), 0), COALESCE(SUM(total_tokens), 0), COUNT(*), COALESCE(SUM((COALESCE(prompt_tokens, 0) * COALESCE(prompt_price, 0.0) + COALESCE(completion_tokens, 0) * COALESCE(completion_price, 0.0)) / 1000000.0), 0.0) FROM request_stats WHERE timestamp >= datetime(?1, 'unixepoch') GROUP BY bucket ORDER BY bucket ASC"
+    );
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(|error| format!("prepare SQLite timeseries query: {error}"))?;
+    let rows = statement
+        .query_map([cutoff], |row| {
+            Ok(json!({
+                "bucket": row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                "prompt_tokens": row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                "completion_tokens": row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                "cached_tokens": row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                "total_tokens": row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                "request_count": row.get::<_, i64>(5)?,
+                "estimated_cost": row.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+            }))
+        })
+        .map_err(|error| format!("query SQLite timeseries: {error}"))?;
+    Ok(json!({
+        "granularity": granularity,
+        "hours": hours,
+        "buckets": rows.filter_map(Result::ok).collect::<Vec<_>>(),
+    }))
+}
+
+fn sqlite_request_logs(path: &PathBuf, filter: &RequestLogFilter) -> Result<Value, String> {
+    let connection = sqlite_connection(path)?;
+    let cutoff = unix_seconds().saturating_sub(filter.hours.saturating_mul(3600));
+    let search_like = filter
+        .search
+        .as_deref()
+        .map(|s| format!("%{}%", s.trim().to_ascii_lowercase()));
+    let where_clause = "WHERE timestamp >= datetime(?1, 'unixepoch') \
+        AND (?2 IS NULL OR provider = ?2) \
+        AND (?3 IS NULL OR model = ?3) \
+        AND (?4 IS NULL OR endpoint = ?4) \
+        AND (?5 IS NULL OR LOWER(COALESCE(model,'') || ' ' || COALESCE(provider,'') || ' ' || COALESCE(client_ip,'') || ' ' || COALESCE(request_id,'') || ' ' || COALESCE(endpoint,'')) LIKE ?5)";
+    let count_sql = format!("SELECT COUNT(*) FROM request_stats {where_clause}");
+    let total: i64 = connection
+        .query_row(
+            &count_sql,
+            params![
+                cutoff,
+                filter.provider.as_deref(),
+                filter.model.as_deref(),
+                filter.endpoint.as_deref(),
+                search_like.as_deref(),
+            ],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let select_sql = format!(
+        "SELECT id, request_id, trace_id, endpoint, client_ip, process_time, first_response_time, provider, model, api_key, is_flagged, prompt_tokens, completion_tokens, total_tokens, cached_tokens, (COALESCE(prompt_tokens, 0) * COALESCE(prompt_price, 0.0) + COALESCE(completion_tokens, 0) * COALESCE(completion_price, 0.0)) / 1000000.0, strftime('%Y-%m-%dT%H:%M:%SZ', timestamp) FROM request_stats {where_clause} ORDER BY id DESC LIMIT ?6 OFFSET ?7"
+    );
+    let mut statement = connection
+        .prepare(&select_sql)
+        .map_err(|error| format!("prepare SQLite request logs query: {error}"))?;
+    let rows = statement
+        .query_map(
+            params![
+                cutoff,
+                filter.provider.as_deref(),
+                filter.model.as_deref(),
+                filter.endpoint.as_deref(),
+                search_like.as_deref(),
+                filter.limit,
+                filter.offset,
+            ],
+            |row| {
+                let raw_key = row.get::<_, Option<String>>(9)?.unwrap_or_default();
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "request_id": row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    "trace_id": row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    "endpoint": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    "client_ip": row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    "process_time": row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                    "first_response_time": row.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                    "provider": row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    "model": row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                    "api_key_prefix": mask_key(&raw_key),
+                    "is_flagged": row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+                    "prompt_tokens": row.get::<_, Option<i64>>(11)?.unwrap_or(0),
+                    "completion_tokens": row.get::<_, Option<i64>>(12)?.unwrap_or(0),
+                    "total_tokens": row.get::<_, Option<i64>>(13)?.unwrap_or(0),
+                    "cached_tokens": row.get::<_, Option<i64>>(14)?.unwrap_or(0),
+                    "estimated_cost": row.get::<_, Option<f64>>(15)?.unwrap_or(0.0),
+                    "timestamp": row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+                }))
+            },
+        )
+        .map_err(|error| format!("query SQLite request logs: {error}"))?;
+    Ok(json!({
+        "logs": rows.filter_map(Result::ok).collect::<Vec<_>>(),
+        "total": total,
+        "limit": filter.limit,
+        "offset": filter.offset,
     }))
 }
 
@@ -759,8 +938,9 @@ fn sqlite_channel_rankings(
         .query_map(params![provider, start, end_unix], |row| {
             let total = row.get::<_, i64>(1)?;
             let success = row.get::<_, Option<i64>>(2)?.unwrap_or(0);
+            let raw_key = row.get::<_, Option<String>>(0)?.unwrap_or_default();
             Ok(json!({
-                "api_key": row.get::<_, String>(0)?,
+                "api_key": mask_key(&raw_key),
                 "success_count": success,
                 "total_requests": total,
                 "success_rate": if total > 0 { success as f64 / total as f64 } else { 0.0 },
@@ -815,7 +995,8 @@ async fn postgres_stats_summary(client: &Client, hours: i64) -> Result<Value, St
             .collect())
     }
     let success_rows = |rows: Vec<tokio_postgres::Row>, include_model: bool| {
-        rows.into_iter()
+        let mut values = rows
+            .into_iter()
             .map(|row| {
                 let total = row.get::<_, i64>(if include_model { 2 } else { 1 });
                 let success = row
@@ -823,20 +1004,27 @@ async fn postgres_stats_summary(client: &Client, hours: i64) -> Result<Value, St
                     .unwrap_or(0);
                 if include_model {
                     json!({
-                        "provider": row.get::<_, String>(0),
-                        "model": row.get::<_, String>(1),
+                        "provider": row.get::<_, Option<String>>(0).unwrap_or_default(),
+                        "model": row.get::<_, Option<String>>(1).unwrap_or_default(),
                         "success_rate": if total > 0 { success as f64 / total as f64 } else { 0.0 },
                         "total_requests": total,
                     })
                 } else {
                     json!({
-                        "provider": row.get::<_, String>(0),
+                        "provider": row.get::<_, Option<String>>(0).unwrap_or_default(),
                         "success_rate": if total > 0 { success as f64 / total as f64 } else { 0.0 },
                         "total_requests": total,
                     })
                 }
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        values.sort_by(|left, right| {
+            right["success_rate"]
+                .as_f64()
+                .partial_cmp(&left["success_rate"].as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        values
     };
     let cache_model = postgres_cache_rates(client, hours, true).await?;
     let cache_channel = postgres_cache_rates(client, hours, false).await?;
@@ -856,9 +1044,9 @@ async fn postgres_cache_rates(
     include_model: bool,
 ) -> Result<Vec<(String, String, i64, i64)>, String> {
     let sql = if include_model {
-        "SELECT provider, model, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(cached_tokens), 0)::bigint FROM request_stats WHERE timestamp >= NOW() - ($1::text || ' hours')::interval AND request_id IN (SELECT request_id FROM channel_stats WHERE success = TRUE) GROUP BY provider, model"
+        "SELECT provider, model, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(cached_tokens), 0)::bigint FROM request_stats WHERE timestamp >= NOW() - ($1::text || ' hours')::interval AND request_id IN (SELECT request_id FROM channel_stats WHERE success = TRUE AND timestamp >= NOW() - ($1::text || ' hours')::interval) GROUP BY provider, model"
     } else {
-        "SELECT provider, ''::text, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(cached_tokens), 0)::bigint FROM request_stats WHERE timestamp >= NOW() - ($1::text || ' hours')::interval AND request_id IN (SELECT request_id FROM channel_stats WHERE success = TRUE) GROUP BY provider"
+        "SELECT provider, ''::text, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(cached_tokens), 0)::bigint FROM request_stats WHERE timestamp >= NOW() - ($1::text || ' hours')::interval AND request_id IN (SELECT request_id FROM channel_stats WHERE success = TRUE AND timestamp >= NOW() - ($1::text || ' hours')::interval) GROUP BY provider"
     };
     let rows = client
         .query(sql, &[&hours.max(1)])
@@ -886,21 +1074,23 @@ async fn postgres_token_usage(
 ) -> Result<Value, String> {
     let rows = client
         .query(
-            "SELECT api_key, model, SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens), COUNT(*) FROM request_stats WHERE ($1::text IS NULL OR api_key = $1) AND ($2::text IS NULL OR model = $2) AND ($3::bigint IS NULL OR timestamp >= to_timestamp($3)) AND ($4::bigint IS NULL OR timestamp < to_timestamp($4)) AND model IS NOT NULL AND model != '' GROUP BY api_key, model",
+            "SELECT api_key, model, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint, COALESCE(SUM(total_tokens), 0)::bigint, COUNT(*), COALESCE(SUM(cached_tokens), 0)::bigint, COALESCE(SUM((COALESCE(prompt_tokens, 0) * COALESCE(prompt_price, 0.0) + COALESCE(completion_tokens, 0) * COALESCE(completion_price, 0.0)) / 1000000.0), 0.0)::double precision FROM request_stats WHERE ($1::text IS NULL OR api_key = $1) AND ($2::text IS NULL OR model = $2) AND ($3::bigint IS NULL OR timestamp >= to_timestamp($3)) AND ($4::bigint IS NULL OR timestamp < to_timestamp($4)) AND model IS NOT NULL AND model != '' GROUP BY api_key, model",
             &[&api_key, &model, &start_unix, &end_unix],
         )
         .await
         .map_err(|error| format!("query PostgreSQL token usage: {error}"))?;
     Ok(json!({
         "usage": rows.into_iter().map(|row| {
-            let key = row.get::<_, String>(0);
+            let key = row.get::<_, Option<String>>(0).unwrap_or_default();
             json!({
                 "api_key_prefix": mask_key(&key),
-                "model": row.get::<_, String>(1),
+                "model": row.get::<_, Option<String>>(1).unwrap_or_default(),
                 "total_prompt_tokens": row.get::<_, Option<i64>>(2).unwrap_or(0),
                 "total_completion_tokens": row.get::<_, Option<i64>>(3).unwrap_or(0),
                 "total_tokens": row.get::<_, Option<i64>>(4).unwrap_or(0),
                 "request_count": row.get::<_, i64>(5),
+                "total_cached_tokens": row.get::<_, Option<i64>>(6).unwrap_or(0),
+                "estimated_cost": row.get::<_, Option<f64>>(7).unwrap_or(0.0),
             })
         }).collect::<Vec<_>>(),
         "query_details": {
@@ -909,6 +1099,113 @@ async fn postgres_token_usage(
             "start_datetime": start_unix,
             "end_datetime": end_unix,
         }
+    }))
+}
+
+async fn postgres_timeseries(
+    client: &Client,
+    hours: i64,
+    granularity: &str,
+) -> Result<Value, String> {
+    let bucket_expr = if granularity == "hour" {
+        "to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD\"T\"HH24:00:00\"Z\"')"
+    } else {
+        "to_char(date_trunc('day', timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD')"
+    };
+    let sql = format!(
+        "SELECT {bucket_expr} AS bucket, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint, COALESCE(SUM(cached_tokens), 0)::bigint, COALESCE(SUM(total_tokens), 0)::bigint, COUNT(*), COALESCE(SUM((COALESCE(prompt_tokens, 0) * COALESCE(prompt_price, 0.0) + COALESCE(completion_tokens, 0) * COALESCE(completion_price, 0.0)) / 1000000.0), 0.0)::double precision FROM request_stats WHERE timestamp >= NOW() - ($1::text || ' hours')::interval GROUP BY bucket ORDER BY bucket ASC"
+    );
+    let rows = client
+        .query(&sql, &[&hours])
+        .await
+        .map_err(|error| format!("query PostgreSQL timeseries: {error}"))?;
+    Ok(json!({
+        "granularity": granularity,
+        "hours": hours,
+        "buckets": rows.into_iter().map(|row| json!({
+            "bucket": row.get::<_, Option<String>>(0).unwrap_or_default(),
+            "prompt_tokens": row.get::<_, Option<i64>>(1).unwrap_or(0),
+            "completion_tokens": row.get::<_, Option<i64>>(2).unwrap_or(0),
+            "cached_tokens": row.get::<_, Option<i64>>(3).unwrap_or(0),
+            "total_tokens": row.get::<_, Option<i64>>(4).unwrap_or(0),
+            "request_count": row.get::<_, i64>(5),
+            "estimated_cost": row.get::<_, Option<f64>>(6).unwrap_or(0.0),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn postgres_request_logs(
+    client: &Client,
+    filter: &RequestLogFilter,
+) -> Result<Value, String> {
+    let search_like = filter
+        .search
+        .as_deref()
+        .map(|s| format!("%{}%", s.trim().to_ascii_lowercase()));
+    let where_clause = "WHERE timestamp >= NOW() - ($1::text || ' hours')::interval \
+        AND ($2::text IS NULL OR provider = $2) \
+        AND ($3::text IS NULL OR model = $3) \
+        AND ($4::text IS NULL OR endpoint = $4) \
+        AND ($5::text IS NULL OR LOWER(COALESCE(model,'') || ' ' || COALESCE(provider,'') || ' ' || COALESCE(client_ip,'') || ' ' || COALESCE(request_id,'') || ' ' || COALESCE(endpoint,'')) LIKE $5)";
+    let count_sql = format!("SELECT COUNT(*) FROM request_stats {where_clause}");
+    let total = client
+        .query_one(
+            &count_sql,
+            &[
+                &filter.hours,
+                &filter.provider,
+                &filter.model,
+                &filter.endpoint,
+                &search_like,
+            ],
+        )
+        .await
+        .map(|row| row.get::<_, i64>(0))
+        .unwrap_or(0);
+    let select_sql = format!(
+        "SELECT id, request_id, trace_id, endpoint, client_ip, process_time, first_response_time, provider, model, api_key, is_flagged, prompt_tokens, completion_tokens, total_tokens, cached_tokens, ((COALESCE(prompt_tokens, 0) * COALESCE(prompt_price, 0.0) + COALESCE(completion_tokens, 0) * COALESCE(completion_price, 0.0)) / 1000000.0)::double precision, to_char(timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM request_stats {where_clause} ORDER BY id DESC LIMIT $6 OFFSET $7"
+    );
+    let rows = client
+        .query(
+            &select_sql,
+            &[
+                &filter.hours,
+                &filter.provider,
+                &filter.model,
+                &filter.endpoint,
+                &search_like,
+                &filter.limit,
+                &filter.offset,
+            ],
+        )
+        .await
+        .map_err(|error| format!("query PostgreSQL request logs: {error}"))?;
+    Ok(json!({
+        "logs": rows.into_iter().map(|row| {
+            let raw_key = row.get::<_, Option<String>>(9).unwrap_or_default();
+            json!({
+                "id": row.get::<_, i64>(0),
+                "request_id": row.get::<_, Option<String>>(1).unwrap_or_default(),
+                "trace_id": row.get::<_, Option<String>>(2).unwrap_or_default(),
+                "endpoint": row.get::<_, Option<String>>(3).unwrap_or_default(),
+                "client_ip": row.get::<_, Option<String>>(4).unwrap_or_default(),
+                "process_time": row.get::<_, Option<f64>>(5).unwrap_or(0.0),
+                "first_response_time": row.get::<_, Option<f64>>(6).unwrap_or(0.0),
+                "provider": row.get::<_, Option<String>>(7).unwrap_or_default(),
+                "model": row.get::<_, Option<String>>(8).unwrap_or_default(),
+                "api_key_prefix": mask_key(&raw_key),
+                "is_flagged": row.get::<_, Option<bool>>(10).unwrap_or(false),
+                "prompt_tokens": row.get::<_, Option<i64>>(11).unwrap_or(0),
+                "completion_tokens": row.get::<_, Option<i64>>(12).unwrap_or(0),
+                "total_tokens": row.get::<_, Option<i64>>(13).unwrap_or(0),
+                "cached_tokens": row.get::<_, Option<i64>>(14).unwrap_or(0),
+                "estimated_cost": row.get::<_, Option<f64>>(15).unwrap_or(0.0),
+                "timestamp": row.get::<_, Option<String>>(16).unwrap_or_default(),
+            })
+        }).collect::<Vec<_>>(),
+        "total": total,
+        "limit": filter.limit,
+        "offset": filter.offset,
     }))
 }
 
@@ -931,8 +1228,9 @@ async fn postgres_channel_rankings(
         .map(|row| {
             let total = row.get::<_, i64>(1);
             let success = row.get::<_, Option<i64>>(2).unwrap_or(0);
+            let raw_key = row.get::<_, Option<String>>(0).unwrap_or_default();
             json!({
-                "api_key": row.get::<_, String>(0),
+                "api_key": mask_key(&raw_key),
                 "success_count": success,
                 "total_requests": total,
                 "success_rate": if total > 0 { success as f64 / total as f64 } else { 0.0 },
@@ -952,14 +1250,29 @@ async fn postgres_channel_rankings(
 }
 
 fn mask_key(value: &str) -> String {
-    if value.len() > 7 {
-        let suffix = value
-            .char_indices()
+    let char_count = value.chars().count();
+    if char_count > 11 {
+        let prefix: String = value.chars().take(7).collect();
+        let suffix: String = value
+            .chars()
             .rev()
-            .nth(3)
-            .map(|(index, _)| &value[index..])
-            .unwrap_or(value);
-        format!("{}...{suffix}", &value[..7.min(value.len())])
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{prefix}...{suffix}")
+    } else if char_count > 7 {
+        let prefix: String = value.chars().take(7).collect();
+        let suffix: String = value
+            .chars()
+            .rev()
+            .take(4.min(char_count))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{prefix}...{suffix}")
     } else {
         value.to_owned()
     }
@@ -1079,13 +1392,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn disabled_backend_matches_python_empty_contract() {
+    async fn disabled_backend_returns_empty_summary_contract() {
         let persistence = Persistence::initialize(true).await.unwrap();
         assert!(persistence.disabled());
         assert_eq!(
             persistence.stats_summary(24).await.unwrap(),
-            json!({"stats": {}})
+            json!({
+                "time_range": "Last 24 hours",
+                "database_disabled": true,
+                "channel_model_success_rates": [],
+                "channel_success_rates": [],
+                "model_request_counts": [],
+                "endpoint_request_counts": [],
+                "ip_request_counts": [],
+            })
         );
+    }
+
+    #[test]
+    fn mask_key_handles_unicode_safely() {
+        assert_eq!(mask_key("sk-1234567890abcdef"), "sk-1234...cdef");
+        assert_eq!(mask_key("密钥测试超长字符串中文结束"), "密钥测试超长字...中文结束");
+        assert_eq!(mask_key("short"), "short");
     }
 
     #[test]

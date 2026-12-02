@@ -41,6 +41,7 @@ pub struct AppState {
     pub codex_oauth: CodexOAuthManager,
     pub antigravity_oauth: crate::antigravity_oauth::AntigravityOAuth,
     pub antigravity_accounts: crate::antigravity_accounts::AccountPool,
+    pub started_unix: i64,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -81,6 +82,11 @@ impl AppState {
             codex_oauth: CodexOAuthManager::new(),
             antigravity_oauth: crate::antigravity_oauth::AntigravityOAuth::new(),
             antigravity_accounts: crate::antigravity_accounts::AccountPool::new(),
+            started_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .min(i64::MAX as u64) as i64,
         })
     }
 
@@ -140,6 +146,50 @@ impl AppState {
 }
 
 pub async fn handler(State(state): State<AppState>, request: Request) -> Response<Body> {
+    if *request.method() == Method::OPTIONS {
+        return cors_preflight_response();
+    }
+    let mut response = handler_inner(state, request).await;
+    apply_default_headers(response.headers_mut());
+    response
+}
+
+fn cors_preflight_response() -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NO_CONTENT;
+    let headers = response.headers_mut();
+    headers.insert(
+        "access-control-allow-origin",
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD"),
+    );
+    headers.insert(
+        "access-control-allow-headers",
+        HeaderValue::from_static(
+            "Authorization, Content-Type, X-API-Key, anthropic-version, anthropic-beta, Idempotency-Key, X-Request-Id",
+        ),
+    );
+    headers.insert("access-control-max-age", HeaderValue::from_static("86400"));
+    headers.insert("x-uni-api-runtime", HeaderValue::from_static("rust"));
+    response
+}
+
+fn apply_default_headers(headers: &mut HeaderMap) {
+    headers
+        .entry("access-control-allow-origin")
+        .or_insert(HeaderValue::from_static("*"));
+    headers
+        .entry("x-content-type-options")
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry("referrer-policy")
+        .or_insert(HeaderValue::from_static("no-referrer"));
+}
+
+async fn handler_inner(state: AppState, request: Request) -> Response<Body> {
     let request = match crate::request_decompression::decode(request).await {
         Ok(request) => request,
         Err(response) => return response,
@@ -443,8 +493,13 @@ pub async fn handler(State(state): State<AppState>, request: Request) -> Respons
         return crate::native_api::handle_mutation(&state, request).await;
     }
     if !state.python_compat_enabled {
-        if crate::generic_api::known_path(&path) {
-            return json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        if crate::generic_api::known_path(&path) || crate::native_api::known_path(&path) {
+            let mut resp = json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+            resp.headers_mut().insert(
+                "allow",
+                HeaderValue::from_static("GET, POST, OPTIONS, HEAD"),
+            );
+            return resp;
         }
         return json_error(StatusCode::NOT_FOUND, "Not found");
     }

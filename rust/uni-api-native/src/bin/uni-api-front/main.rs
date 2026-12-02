@@ -193,6 +193,19 @@ fn env_u16(name: &str, default: u16) -> Result<u16, String> {
 }
 
 fn control_token() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 32];
+    if rng.fill(&mut bytes).is_ok() {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        return out;
+    }
     let mut hasher = Sha256::new();
     hasher.update(std::process::id().to_le_bytes());
     hasher.update(

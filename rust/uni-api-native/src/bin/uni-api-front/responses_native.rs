@@ -78,6 +78,10 @@ struct RawApiKey {
     model_rules: Vec<Value>,
     #[serde(default)]
     role: String,
+    #[serde(default = "default_provider_image_enabled")]
+    enabled: bool,
+    #[serde(default)]
+    expires_at: Option<i64>,
     #[serde(default)]
     weights: Map<String, Value>,
     #[serde(default)]
@@ -142,9 +146,29 @@ pub(crate) struct ApiKey {
     pub(crate) model_order: Arc<Vec<String>>,
     pub(crate) model_rules: Arc<Vec<String>>,
     pub(crate) role: Arc<str>,
+    pub(crate) enabled: bool,
+    pub(crate) expires_at: Option<i64>,
     pub(crate) preferences: Arc<Map<String, Value>>,
     pub(crate) weights: Arc<Map<String, Value>>,
     pub(crate) native_supported: bool,
+}
+
+fn check_api_key_active(api_key: &ApiKey) -> Result<(), RouteResolutionError> {
+    if !api_key.enabled {
+        return Err(RouteResolutionError {
+            status: StatusCode::FORBIDDEN,
+            message: "API Key is disabled".into(),
+        });
+    }
+    if let Some(expires_at) = api_key.expires_at.filter(|ts| *ts > 0) {
+        if unix_seconds_i64() >= expires_at {
+            return Err(RouteResolutionError {
+                status: StatusCode::FORBIDDEN,
+                message: "API Key has expired".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -511,6 +535,8 @@ impl NativeConfigStore {
                         model_order: Arc::new(item.model_order),
                         model_rules: Arc::new(rules),
                         role: item.role.into(),
+                        enabled: item.enabled,
+                        expires_at: item.expires_at,
                         preferences: Arc::new(item.preferences),
                         weights: Arc::new(item.weights),
                         native_supported,
@@ -551,6 +577,9 @@ impl NativeConfigStore {
         let token = extract_api_key(headers).ok_or(403u16)?;
         let snapshot = self.snapshot().await.ok_or(503u16)?;
         let api_key = snapshot.api_keys.get(&token).ok_or(403u16)?;
+        if check_api_key_active(api_key).is_err() {
+            return Err(403u16);
+        }
         let mut models = BTreeSet::new();
         for rule in api_key.model_rules.iter() {
             if rule == "all" {
@@ -630,6 +659,7 @@ impl NativeConfigStore {
                     status: StatusCode::FORBIDDEN,
                     message: "Invalid or missing API Key".into(),
                 })?;
+        check_api_key_active(&api_key)?;
         Ok(AuthContext {
             api_key,
             api_key_count: snapshot.api_keys.len(),
@@ -761,6 +791,10 @@ impl NativeConfigStore {
                 .ok()
                 .and_then(|value| value.get("usage").cloned())
                 .unwrap_or_else(|| json!([]));
+            let compiled = snapshot.api_keys.get(token);
+            let key_enabled = compiled.map(|k| k.enabled).unwrap_or(true);
+            let expires_at = compiled.and_then(|k| k.expires_at);
+            let expired = expires_at.is_some_and(|ts| ts > 0 && unix_seconds_i64() >= ts);
             states.insert(
                 token.to_owned(),
                 json!({
@@ -768,7 +802,10 @@ impl NativeConfigStore {
                     "created_at": created_at,
                     "all_tokens_info": all_tokens_info,
                     "total_cost": total_cost,
-                    "enabled": credits == -1.0 || total_cost <= credits,
+                    "key_enabled": key_enabled,
+                    "expires_at": expires_at,
+                    "expired": expired,
+                    "enabled": key_enabled && !expired && (credits == -1.0 || total_cost <= credits),
                 }),
             );
         }
@@ -803,6 +840,7 @@ impl NativeConfigStore {
                     status: StatusCode::FORBIDDEN,
                     message: "Invalid or missing API Key".into(),
                 })?;
+        check_api_key_active(&api_key)?;
         if !api_key.native_supported {
             return Err(RouteResolutionError {
                 status: StatusCode::SERVICE_UNAVAILABLE,
@@ -1955,6 +1993,24 @@ pub async fn prepare_native_request(
             json!({"error": "Invalid or missing API Key"}),
         ));
     };
+    if let Err(error) = check_api_key_active(&api_key) {
+        emit_native_rejection(
+            error.status.as_u16(),
+            NativeRejectionObservation {
+                request_id: &request_id,
+                request_model: None,
+                stream: None,
+                role: api_key.role.as_ref(),
+                request_body_bytes: observation.body_bytes,
+                snapshot_revision: snapshot.revision.as_ref(),
+                reason: "inactive_api_key",
+            },
+        );
+        return NativePreparation::Response(json_response(
+            error.status,
+            json!({"error": error.message}),
+        ));
+    }
     if !api_key.native_supported {
         return NativePreparation::Fallback;
     }
@@ -3847,6 +3903,8 @@ mod tests {
             preferences: Arc::new(Map::from_iter([("AUTO_RETRY".into(), json!(true))])),
             weights: Arc::new(Map::new()),
             native_supported: true,
+            enabled: true,
+            expires_at: None,
         });
         let (_, memory_reservation) = ResourceGovernor::unconstrained_for_test()
             .reserve_memory_capacity(0)
@@ -4236,6 +4294,8 @@ mod tests {
             preferences: Arc::new(Map::new()),
             weights: Arc::new(Map::new()),
             native_supported: true,
+            enabled: true,
+            expires_at: None,
         });
         let snapshot = Arc::new(Snapshot {
             revision: Arc::from("0".repeat(64)),
@@ -4273,6 +4333,8 @@ mod tests {
             preferences: Arc::new(Map::new()),
             weights: Arc::new(Map::new()),
             native_supported: true,
+            enabled: true,
+            expires_at: None,
         });
         let snapshot = Arc::new(Snapshot {
             revision: Arc::from("0".repeat(64)),
@@ -4320,6 +4382,8 @@ mod tests {
             )])),
             weights: Arc::new(weights),
             native_supported: true,
+            enabled: true,
+            expires_at: None,
         };
         let store = NativeConfigStore::new();
         let first = store

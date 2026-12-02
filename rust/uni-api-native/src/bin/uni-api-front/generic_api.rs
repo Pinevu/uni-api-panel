@@ -507,7 +507,9 @@ pub async fn handle(state: AppState, request: Request, resource_wait: Duration) 
                             request_stat.prompt_tokens = usage.0;
                             request_stat.completion_tokens = usage.1;
                             request_stat.total_tokens = usage.2;
+                            request_stat.cached_tokens = usage.3;
                         }
+                        request_stat.process_time = started.elapsed().as_secs_f64();
                         persistence.record_request(request_stat);
                     });
                 } else {
