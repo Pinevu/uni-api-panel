@@ -971,13 +971,14 @@ html[data-theme="dark"] .btn-dark {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 12px 14px;
+  padding: 13px 15px;
   margin-bottom: 14px;
   box-shadow: var(--shadow-xs);
   cursor: pointer;
   transition: var(--transition);
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 10px;
 }
 .runtime-banner:hover { border-color: var(--border-focus); box-shadow: var(--shadow-sm); }
@@ -986,12 +987,14 @@ html[data-theme="dark"] .btn-dark {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
 }
 .rt-banner-left {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 .rt-banner-ver {
   font-size: 13px;
@@ -1005,7 +1008,7 @@ html[data-theme="dark"] .btn-dark {
   font-variant-numeric: tabular-nums;
 }
 .rt-banner-more {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--primary);
   flex-shrink: 0;
@@ -1014,6 +1017,50 @@ html[data-theme="dark"] .btn-dark {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  width: 100%;
+}
+.archived-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 13px 16px;
+  box-shadow: var(--shadow-xs);
+  margin-bottom: 16px;
+}
+.archived-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+}
+.archived-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.archived-head-left svg { color: var(--text-muted); flex-shrink: 0; }
+.archived-toggle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+.archived-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light);
+}
+.monitor-retention-note {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 2px 0 6px;
 }
 .rt-chip {
   background: var(--bg-subtle);
@@ -3838,7 +3885,7 @@ async function loadMonitor() {
         ? ((gov.cgroup_memory_current_bytes / gov.cgroup_memory_limit_bytes) * 100).toFixed(1) + '%'
         : '';
       $('#monitorRuntimeStrip').innerHTML = `
-        <button class="runtime-banner" type="button" onclick="openRuntimeModal()" title="点击查看完整运行态诊断">
+        <div class="runtime-banner" role="button" tabindex="0" onclick="openRuntimeModal()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openRuntimeModal();}" title="点击查看完整运行态诊断">
           <div class="rt-banner-head">
             <div class="rt-banner-left">
               <span class="status-dot"></span>
@@ -3852,7 +3899,7 @@ async function loadMonitor() {
             <div class="rt-chip"><span class="rt-lbl">TCP / FD</span><span class="rt-val">${gov.tcp_connections ?? 0} · ${gov.open_file_descriptors ?? 0}</span></div>
             <div class="rt-chip"><span class="rt-lbl">渠道 / 连接池</span><span class="rt-val">${runtime.provider_count ?? 0} · ${runtime.upstream_http_clients?.pooled_clients ?? 0}</span></div>
           </div>
-        </button>`;
+        </div>`;
     } else {
       $('#monitorRuntimeStrip').innerHTML = '';
     }
@@ -3944,10 +3991,20 @@ async function loadMonitor() {
       </div>`;
       html += `<div class="cards-grid-2">${activeChannels.map(c => renderChCard(c, false)).join('')}</div>`;
       if (archivedChannels.length) {
-        html += `<div class="section-bar"><span class="section-title">已删除渠道历史 (${archivedChannels.length})</span><button class="mini-btn" id="monArchBtn" type="button" onclick="toggleArchivedChannels()">展开</button></div>
-        <div id="monArchList" class="cards-grid-2" style="display:none">${archivedChannels.map(c => renderChCard(c, true)).join('')}</div>`;
+        html += `<div class="archived-card">
+          <div class="archived-head" role="button" tabindex="0" onclick="toggleArchivedChannels()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleArchivedChannels();}">
+            <span class="archived-head-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+              <span>已删除渠道历史</span>
+              <span class="badge">${archivedChannels.length}</span>
+            </span>
+            <span class="archived-toggle" id="monArchBtn">展开 ▾</span>
+          </div>
+          <div id="monArchBody" class="archived-body" style="display:none">
+            <div class="cards-grid-2" style="margin-bottom:0">${archivedChannels.map(c => renderChCard(c, true)).join('')}</div>
+          </div>
+        </div>`;
       }
-      html += `<div style="text-align:center;font-size:12px;color:var(--text-muted);margin:6px 0 16px">统计数据保留最近 ${retentionDays} 天，超期自动清理</div>`;
     }
 
     if (ips.length) {
@@ -3963,6 +4020,10 @@ async function loadMonitor() {
           </tr>`).join('')}
         </tbody></table></div>
       </div>`;
+    }
+
+    if (ch.length || ips.length) {
+      html += `<div class="monitor-retention-note">统计数据保留最近 ${retentionDays} 天，超期自动清理</div>`;
     }
 
     $('#monitorContent').innerHTML = html || renderEmptyState('暂无监控数据', '选定时间窗口内尚无调用记录');
@@ -3981,12 +4042,12 @@ function toggleMonModels(btn) {
 }
 
 function toggleArchivedChannels() {
-  const list = $('#monArchList');
+  const body = $('#monArchBody');
   const btn = $('#monArchBtn');
-  if (!list || !btn) return;
-  const open = list.style.display === 'none';
-  list.style.display = open ? 'grid' : 'none';
-  btn.textContent = open ? '收起' : '展开';
+  if (!body || !btn) return;
+  const open = body.style.display === 'none';
+  body.style.display = open ? 'block' : 'none';
+  btn.textContent = open ? '收起 ▴' : '展开 ▾';
 }
 
 function toggleIpRows(total) {
