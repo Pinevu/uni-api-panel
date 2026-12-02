@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="color-scheme" content="light dark">
@@ -638,11 +638,12 @@ html[data-theme="dark"] .btn-dark {
   width: 100%;
   height: 38px;
   padding: 0 12px 0 36px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 13px;
+  line-height: 1.4;
   transition: var(--transition);
 }
 .search-input:focus {
@@ -650,7 +651,11 @@ html[data-theme="dark"] .btn-dark {
   box-shadow: 0 0 0 3px var(--primary-light);
   outline: none;
 }
-.search-input::placeholder { color: var(--text-muted); }
+.search-input::placeholder {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  opacity: 0.85;
+}
 
 .badge {
   display: inline-flex;
@@ -2218,7 +2223,8 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   .toolbar-group .filter-select, .toolbar-group .btn-sm, .toolbar-group .btn-icon-sm { height: 34px; }
   .btn-xs, .mini-btn { height: 30px; }
   .ch-cat-tab { padding: 0 11px; height: 34px; font-size: 12.5px; }
-  .modal-input, .search-input { font-size: 16px; }
+  .search-input { font-size: 13px; }
+  .modal-input { font-size: 13.5px; }
 }
 
 @media (max-width: 560px) {
