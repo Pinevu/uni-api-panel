@@ -421,10 +421,12 @@ pub struct QuotaReport {
     pub groups: Vec<QuotaGroup>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct QuotaWindow {
     pub remaining: f64,
     pub reset_time: Option<String>,
+    pub disabled: bool,
+    pub description: Option<String>,
 }
 
 pub struct QuotaGroup {
@@ -440,6 +442,17 @@ const QUOTA_SUMMARY_URLS: [&str; 2] = [
     "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
 ];
 
+const QUOTA_LEGACY_URLS: [&str; 2] = [
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
+    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
+];
+
+struct PerModelQuotaData {
+    models: Vec<(String, bool)>,
+    gemini_five_hour: Option<QuotaWindow>,
+    claude_five_hour: Option<QuotaWindow>,
+}
+
 impl AntigravityOAuth {
     pub async fn fetch_quota(
         refresh_token: &str,
@@ -451,18 +464,24 @@ impl AntigravityOAuth {
         let client = build_client(proxy)?;
 
         let (plan, tier_id) = fetch_plan(&client, &access).await;
-        let models = fetch_group_models(&client, &access, project).await;
+        let per_model = fetch_per_model_quotas(&client, &access, project).await;
 
-        if let Some(groups) = fetch_quota_summary(&client, &access, project).await {
+        if let Some(summary_groups) = fetch_quota_summary(&client, &access, project).await {
+            let groups = merge_summary_with_per_model(summary_groups, per_model);
             return Ok(QuotaReport {
                 plan,
                 tier_id,
-                groups: attach_models(groups, models),
+                groups,
             });
         }
 
-        // Older accounts only expose the per-model five-hour buckets.
-        let groups = fetch_legacy_groups(&client, &access, project, models).await?;
+        // Older accounts only expose per-model five-hour buckets.
+        let groups = if per_model.gemini_five_hour.is_some() || per_model.claude_five_hour.is_some()
+        {
+            merge_summary_with_per_model(Vec::new(), per_model)
+        } else {
+            fetch_legacy_groups(&client, &access, project, per_model.models).await?
+        };
         Ok(QuotaReport {
             plan,
             tier_id,
@@ -473,12 +492,24 @@ impl AntigravityOAuth {
 
 fn window_from(value: &Value) -> Option<QuotaWindow> {
     let remaining = value.get("remainingFraction").and_then(Value::as_f64)?;
+    let disabled = value
+        .get("disabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let description = value
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     Some(QuotaWindow {
         remaining: remaining.clamp(0.0, 1.0),
         reset_time: value
             .get("resetTime")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        disabled,
+        description,
     })
 }
 
@@ -606,26 +637,43 @@ async fn fetch_legacy_groups(
     } else {
         serde_json::json!({ "project": project.trim() }).to_string()
     };
-    let response = client
-        .post("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota")
-        .header("authorization", format!("Bearer {access}"))
-        .header("content-type", "application/json")
-        .header("user-agent", USER_AGENT)
-        .timeout(Duration::from_secs(25))
-        .body(body)
-        .send()
-        .await
-        .map_err(|error| format!("Antigravity quota request failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "Antigravity quota endpoint returned HTTP {}",
-            response.status()
-        ));
+    let mut last_error = "Antigravity quota endpoint unavailable".to_owned();
+    let mut payload_opt = None;
+    for url in QUOTA_LEGACY_URLS {
+        let response = match client
+            .post(url)
+            .header("authorization", format!("Bearer {access}"))
+            .header("content-type", "application/json")
+            .header("user-agent", USER_AGENT)
+            .timeout(Duration::from_secs(25))
+            .body(body.clone())
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => {
+                last_error = format!("Antigravity quota request failed: {error}");
+                continue;
+            }
+        };
+        if !response.status().is_success() {
+            last_error = format!(
+                "Antigravity quota endpoint returned HTTP {}",
+                response.status()
+            );
+            continue;
+        }
+        match response.json::<Value>().await {
+            Ok(val) => {
+                payload_opt = Some(val);
+                break;
+            }
+            Err(error) => {
+                last_error = format!("Antigravity quota response is not JSON: {error}");
+            }
+        }
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|error| format!("Antigravity quota response is not JSON: {error}"))?;
+    let payload = payload_opt.ok_or(last_error)?;
     let buckets = payload
         .get("buckets")
         .and_then(Value::as_array)
@@ -685,50 +733,150 @@ async fn fetch_legacy_groups(
     Ok(groups)
 }
 
-/// Per-model list used only for the "N models" caption.
-async fn fetch_group_models(
+fn classify_quota_model(model: &str) -> Option<bool> {
+    let lower = model.to_ascii_lowercase();
+    if lower.starts_with("claude") || lower.contains("gpt") {
+        return Some(true);
+    }
+    if lower.starts_with("gemini") {
+        return Some(false);
+    }
+    None
+}
+
+/// Fetches per-model buckets from `daily-cloudcode-pa` first (falling back to
+/// `cloudcode-pa`) so both the model counts and any family missing from
+/// `retrieveUserQuotaSummary` (commonly Gemini on daily accounts) get accurate
+/// live five-hour quota readings.
+async fn fetch_per_model_quotas(
     client: &reqwest::Client,
     access: &str,
     project: &str,
-) -> Vec<(String, bool)> {
+) -> PerModelQuotaData {
     let body = if project.trim().is_empty() {
         "{}".to_owned()
     } else {
         serde_json::json!({ "project": project.trim() }).to_string()
     };
-    let response = client
-        .post("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota")
-        .header("authorization", format!("Bearer {access}"))
-        .header("content-type", "application/json")
-        .header("user-agent", USER_AGENT)
-        .timeout(Duration::from_secs(20))
-        .body(body)
-        .send()
-        .await;
-    let Ok(response) = response else {
-        return Vec::new();
-    };
-    if !response.status().is_success() {
-        return Vec::new();
+    for url in QUOTA_LEGACY_URLS {
+        let Ok(response) = client
+            .post(url)
+            .header("authorization", format!("Bearer {access}"))
+            .header("content-type", "application/json")
+            .header("user-agent", USER_AGENT)
+            .timeout(Duration::from_secs(20))
+            .body(body.clone())
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(payload) = response.json::<Value>().await else {
+            continue;
+        };
+        let Some(buckets) = payload.get("buckets").and_then(Value::as_array) else {
+            continue;
+        };
+        if buckets.is_empty() {
+            continue;
+        }
+        let mut models = Vec::new();
+        let mut gemini_five_hour: Option<QuotaWindow> = None;
+        let mut claude_five_hour: Option<QuotaWindow> = None;
+        for bucket in buckets {
+            let Some(model) = bucket.get("modelId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(is_claude) = classify_quota_model(model) else {
+                continue;
+            };
+            models.push((model.to_owned(), is_claude));
+            if let Some(parsed) = window_from(bucket) {
+                let target = if is_claude {
+                    &mut claude_five_hour
+                } else {
+                    &mut gemini_five_hour
+                };
+                *target = Some(match target.take() {
+                    Some(existing) if existing.remaining <= parsed.remaining => existing,
+                    _ => parsed,
+                });
+            }
+        }
+        return PerModelQuotaData {
+            models,
+            gemini_five_hour,
+            claude_five_hour,
+        };
     }
-    let Ok(payload) = response.json::<Value>().await else {
-        return Vec::new();
-    };
-    payload
-        .get("buckets")
-        .and_then(Value::as_array)
-        .map(|buckets| {
-            buckets
-                .iter()
-                .filter_map(|bucket| {
-                    let model = bucket.get("modelId").and_then(Value::as_str)?;
-                    let lower = model.to_ascii_lowercase();
-                    let is_claude = lower.starts_with("claude") || lower.contains("gpt");
-                    Some((model.to_owned(), is_claude))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    PerModelQuotaData {
+        models: Vec::new(),
+        gemini_five_hour: None,
+        claude_five_hour: None,
+    }
+}
+
+fn merge_summary_with_per_model(
+    summary: Vec<QuotaGroup>,
+    per_model: PerModelQuotaData,
+) -> Vec<QuotaGroup> {
+    let mut gemini: Option<QuotaGroup> = None;
+    let mut claude: Option<QuotaGroup> = None;
+    for group in summary {
+        if group.key == "claude" {
+            claude = Some(group);
+        } else {
+            gemini = Some(group);
+        }
+    }
+
+    match gemini.as_mut() {
+        Some(group) if group.five_hour.is_none() => {
+            group.five_hour = per_model.gemini_five_hour;
+        }
+        None => {
+            if let Some(five_hour) = per_model.gemini_five_hour {
+                gemini = Some(QuotaGroup {
+                    key: "gemini",
+                    label: "Gemini 模型",
+                    five_hour: Some(five_hour),
+                    weekly: None,
+                    models: Vec::new(),
+                });
+            }
+        }
+        Some(_) => {}
+    }
+
+    match claude.as_mut() {
+        Some(group) if group.five_hour.is_none() => {
+            group.five_hour = per_model.claude_five_hour;
+        }
+        None => {
+            if let Some(five_hour) = per_model.claude_five_hour {
+                claude = Some(QuotaGroup {
+                    key: "claude",
+                    label: "Claude 和 GPT 模型",
+                    five_hour: Some(five_hour),
+                    weekly: None,
+                    models: Vec::new(),
+                });
+            }
+        }
+        Some(_) => {}
+    }
+
+    let mut groups = Vec::new();
+    if let Some(g) = gemini {
+        groups.push(g);
+    }
+    if let Some(c) = claude {
+        groups.push(c);
+    }
+    attach_models(groups, per_model.models)
 }
 
 fn attach_models(
@@ -845,5 +993,50 @@ mod tests {
         let (id, secret) = oauth_client().expect("oauth_client must succeed with bundled fallback");
         assert!(id.contains(".apps.googleusercontent.com"));
         assert!(secret.starts_with("GOCSPX-"));
+    }
+
+    #[test]
+    fn quota_window_preserves_disabled_and_merges_missing_gemini() {
+        let disabled_win = window_from(&serde_json::json!({
+            "remainingFraction": 1,
+            "disabled": true,
+            "description": "Weekly limit hit"
+        }))
+        .expect("window should parse");
+        assert!(disabled_win.disabled);
+        assert_eq!(disabled_win.description.as_deref(), Some("Weekly limit hit"));
+
+        let summary = vec![QuotaGroup {
+            key: "claude",
+            label: "Claude 和 GPT 模型",
+            five_hour: Some(disabled_win),
+            weekly: window_from(&serde_json::json!({
+                "remainingFraction": 0,
+                "resetTime": "2026-12-03T10:47:17Z"
+            })),
+            models: Vec::new(),
+        }];
+        let per_model = PerModelQuotaData {
+            models: vec![
+                ("gemini-3-flash".into(), false),
+                ("claude-opus-5-5-high".into(), true),
+            ],
+            gemini_five_hour: window_from(&serde_json::json!({
+                "remainingFraction": 0.33,
+                "resetTime": "2026-12-02T17:03:52Z"
+            })),
+            claude_five_hour: window_from(&serde_json::json!({
+                "remainingFraction": 1.0
+            })),
+        };
+        let merged = merge_summary_with_per_model(summary, per_model);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].key, "gemini");
+        assert!((merged[0].five_hour.as_ref().unwrap().remaining - 0.33).abs() < 1e-6);
+        assert_eq!(merged[0].models.len(), 1);
+        assert_eq!(merged[1].key, "claude");
+        assert!(merged[1].five_hour.as_ref().unwrap().disabled);
+        assert_eq!(merged[1].weekly.as_ref().unwrap().remaining, 0.0);
+        assert_eq!(merged[1].models.len(), 1);
     }
 }

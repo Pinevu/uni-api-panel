@@ -659,10 +659,14 @@ fn quota_report_json(report: &crate::antigravity_oauth::QuotaReport) -> Value {
             "five_hour": group.five_hour.as_ref().map(|window| json!({
                 "remaining": window.remaining,
                 "reset_time": window.reset_time,
+                "disabled": window.disabled,
+                "description": window.description,
             })),
             "weekly": group.weekly.as_ref().map(|window| json!({
                 "remaining": window.remaining,
                 "reset_time": window.reset_time,
+                "disabled": window.disabled,
+                "description": window.description,
             })),
         })).collect::<Vec<_>>(),
     })

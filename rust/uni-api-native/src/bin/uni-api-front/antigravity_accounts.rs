@@ -241,10 +241,18 @@ async fn probe_account(account: &Account) -> Option<AccountQuota> {
             &mut quota.gemini
         };
         if let Some(window) = &group.five_hour {
-            target.five_hour = window.remaining;
+            target.five_hour = if window.disabled {
+                0.0
+            } else {
+                window.remaining
+            };
         }
         if let Some(window) = &group.weekly {
-            target.weekly = window.remaining;
+            target.weekly = if window.disabled {
+                0.0
+            } else {
+                window.remaining
+            };
         }
     }
     Some(quota)

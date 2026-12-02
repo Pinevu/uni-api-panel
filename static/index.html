@@ -357,6 +357,8 @@ button, input, select, textarea { font-family: inherit; }
   color: var(--danger);
   border-color: rgba(239, 68, 68, 0.35);
 }
+@keyframes spin360 { to { transform: rotate(360deg); } }
+.topbar-btn.spinning svg { animation: spin360 0.75s linear infinite; }
 
 .topbar-btn.mobile-only { display: none; }
 
@@ -430,32 +432,66 @@ button, input, select, textarea { font-family: inherit; }
 
 .page-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
-.page-title-block { min-width: 0; }
+.page-title-block { min-width: 0; flex: 1; }
 .page-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.025em;
   color: var(--text-primary);
   line-height: 1.25;
 }
+.title-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-full);
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 .page-subtitle {
   font-size: 12.5px;
   color: var(--text-muted);
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .toolbar-group {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-shrink: 0;
+  gap: 6px;
+}
+.toolbar-group .filter-select {
+  height: 34px;
+  font-size: 12.5px;
+  padding: 0 26px 0 11px;
+}
+.toolbar-group .btn-sm {
+  height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+.toolbar-group .btn-icon-sm {
+  width: 34px;
+  height: 34px;
+  padding: 0;
 }
 
 /* ==========================================================================
@@ -927,21 +963,90 @@ html[data-theme="dark"] .btn-dark {
 }
 
 /* ==========================================================================
-   Monitor Grid & Runtime Strip
+   Monitor Grid, Runtime Health Banner & Compact 3-Col Summary Strip
    ========================================================================== */
-.runtime-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+.runtime-banner {
+  width: 100%;
+  text-align: left;
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 12px 16px;
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  transition: var(--transition);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.runtime-banner:hover { border-color: var(--border-focus); box-shadow: var(--shadow-sm); }
+.rt-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rt-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rt-banner-ver {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+.rt-banner-uptime {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.rt-banner-more {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+.rt-banner-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.rt-chip {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.rt-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.rt-val { font-size: 12.5px; font-weight: 700; color: var(--text-primary); font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.summary-strip-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
   margin-bottom: 16px;
 }
-.rt-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rt-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); }
-.rt-val { font-size: 13.5px; font-weight: 700; color: var(--text-primary); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-tile {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 13px 14px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.summary-tile-lbl { font-size: 11.5px; font-weight: 600; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-tile-val { font-size: 20px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-tile-sub { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .cards-grid-2 {
   display: grid;
@@ -1012,6 +1117,7 @@ html[data-theme="dark"] .btn-dark {
   border-radius: var(--radius-sm);
   padding: 9px 11px;
 }
+.cache-meter .progress-track { background: var(--border); }
 .cache-meter-head {
   display: flex;
   align-items: center;
@@ -1236,23 +1342,17 @@ html[data-theme="dark"] .btn-dark {
 
 .ch-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
-.ch-title-col {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
 .ch-name-line {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 .ch-name {
   font-size: 15px;
@@ -1266,17 +1366,31 @@ html[data-theme="dark"] .btn-dark {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 .ch-url-hint {
   font-size: 11.5px;
   font-family: var(--font-mono);
   color: var(--text-muted);
+  background: var(--bg-subtle);
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  max-width: 48%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
+.ch-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-light);
+  margin-top: auto;
+}
 .ch-actions {
   display: flex;
   align-items: center;
@@ -1284,7 +1398,7 @@ html[data-theme="dark"] .btn-dark {
   flex-shrink: 0;
 }
 
-.ch-body { display: none; padding-top: 10px; border-top: 1px solid var(--border-light); }
+.ch-body { display: none; padding-top: 2px; }
 .ch-body.open { display: block; }
 
 .ch-probe-result {
@@ -1332,15 +1446,15 @@ html[data-theme="dark"] .btn-dark {
 }
 
 /* Antigravity Quota Box */
-.quota-box { margin-bottom: 10px; }
+.quota-box { margin: 2px 0; }
 .quota-card {
   background: var(--bg-subtle);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
-  padding: 12px 14px;
+  padding: 11px 13px;
 }
 .quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.quota-title { font-size: 12.5px; font-weight: 700; color: var(--text-primary); }
+.quota-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--text-primary); }
 .quota-account {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -1353,20 +1467,26 @@ html[data-theme="dark"] .btn-dark {
 .quota-plan { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: var(--radius-full); background: var(--primary-light); color: var(--primary); }
 .quota-plan.ultra { background: rgba(139, 92, 246, 0.16); color: #8b5cf6; }
 .quota-plan.pro { background: var(--info-light); color: var(--info); }
-.quota-plan.free { background: var(--bg-subtle); color: var(--text-muted); }
-.quota-group { margin-top: 8px; }
-.quota-group-title { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
-.quota-window { margin-bottom: 6px; }
-.quota-window-head { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 3px; }
-.quota-bar { height: 5px; background: var(--bg-subtle); border-radius: 99px; overflow: hidden; }
-.quota-bar-fill { display: block; height: 100%; border-radius: 99px; }
+.quota-plan.free { background: var(--bg-card); color: var(--text-muted); border: 1px solid var(--border); }
+.quota-group { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--border-light); }
+.quota-group:first-of-type { padding-top: 0; margin-top: 0; border-top: none; }
+.quota-group-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.quota-group-title { font-size: 12px; font-weight: 700; color: var(--text-primary); }
+.quota-group-count { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.quota-window { margin-bottom: 7px; }
+.quota-window:last-child { margin-bottom: 0; }
+.quota-window-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; margin-bottom: 4px; color: var(--text-secondary); }
+.quota-bar { height: 6px; background: var(--border); border-radius: 99px; overflow: hidden; }
+.quota-bar-fill { display: block; height: 100%; border-radius: 99px; transition: width 0.3s ease; }
 .quota-bar-fill.high { background: var(--success-dot); }
 .quota-bar-fill.medium { background: var(--warning-dot); }
 .quota-bar-fill.low { background: var(--danger-dot); }
-.quota-window-value.high { color: var(--success); font-weight: 600; }
-.quota-window-value.medium { color: var(--warning); font-weight: 600; }
-.quota-window-value.low { color: var(--danger); font-weight: 600; }
-.quota-window-value.muted { color: var(--text-muted); }
+.quota-bar-fill.disabled { background: var(--text-muted); opacity: 0.35; }
+.quota-window-value { font-variant-numeric: tabular-nums; text-align: right; }
+.quota-window-value.high { color: var(--success); font-weight: 700; }
+.quota-window-value.medium { color: var(--warning); font-weight: 700; }
+.quota-window-value.low { color: var(--danger); font-weight: 700; }
+.quota-window-value.muted { color: var(--text-muted); font-weight: 500; }
 
 /* ==========================================================================
    API Key Cards
@@ -2037,16 +2157,18 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   .topbar-inner { padding: 0 14px; height: 54px; }
   .page { padding: 14px 14px 12px; }
   .kpi-grid, .skeleton-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .runtime-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cards-grid-2 { grid-template-columns: 1fr; }
   .logs-desktop-wrap { display: none; }
   .logs-mobile-list { display: flex; }
   .page-title { font-size: 18px; }
+  .page-subtitle { font-size: 11.5px; }
   .kpi-card { padding: 13px 14px; }
   .kpi-val { font-size: 20px; }
+  .summary-tile { padding: 11px 11px; }
+  .summary-tile-val { font-size: 17px; }
   .card { padding: 14px 15px; }
-  .btn, .filter-select { height: 38px; }
-  .btn-sm { height: 34px; }
+  .btn, .filter-select { height: 36px; }
+  .toolbar-group .filter-select, .toolbar-group .btn-sm, .toolbar-group .btn-icon-sm { height: 34px; }
   .btn-xs, .mini-btn { height: 30px; }
   .ch-cat-tab { padding: 0 11px; height: 34px; font-size: 12.5px; }
   .modal-input, .search-input { font-size: 16px; }
@@ -2057,8 +2179,9 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   .logs-filter-bar .filter-select { flex: 1 1 calc(50% - 4px); }
   .donut-layout { flex-direction: column; align-items: stretch; }
   .donut-box { margin: 0 auto; width: 170px; height: 170px; }
-  .ch-top { flex-direction: column; gap: 10px; }
-  .ch-actions { width: 100%; justify-content: flex-end; }
+  .rt-banner-grid { gap: 6px; }
+  .rt-chip { padding: 7px 8px; }
+  .rt-val { font-size: 12px; }
   .modal-overlay { padding: 10px; align-items: flex-end; }
   .modal { max-height: 90dvh; border-radius: 20px 20px 14px 14px; }
   .topbar-btn { width: 36px; height: 36px; }
@@ -2147,7 +2270,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
       <button class="topbar-btn" id="themeToggleBtn" type="button" onclick="toggleTheme()" aria-label="切换主题" title="切换深浅主题">
         <svg class="theme-icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
       </button>
-      <button class="topbar-btn" type="button" onclick="refreshAll()" aria-label="刷新数据" title="刷新当前页">
+      <button class="topbar-btn" id="btnGlobalRefresh" type="button" onclick="refreshAll()" aria-label="刷新数据" title="刷新当前页">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
       </button>
       <button class="topbar-btn danger" type="button" onclick="logout()" aria-label="退出登录" title="退出登录">
@@ -2165,7 +2288,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   <div class="page-head">
     <div class="page-title-block">
       <h2 class="page-title">数据概览</h2>
-      <p class="page-subtitle">实时调用量、Token 消耗趋势与模型协议分布</p>
+      <p class="page-subtitle">调用量、Token 消耗趋势与模型分布</p>
     </div>
     <div class="toolbar-group">
       <select class="filter-select" id="hoursSelect" onchange="loadOverview()" aria-label="时间范围">
@@ -2173,10 +2296,6 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
         <option value="168" selected>最近 7 天</option>
         <option value="720">最近 30 天</option>
       </select>
-      <button class="btn btn-outline btn-sm" type="button" onclick="loadOverview()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>刷新</span>
-      </button>
     </div>
   </div>
 
@@ -2221,7 +2340,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   <div class="page-head">
     <div class="page-title-block">
       <h2 class="page-title">渠道监控</h2>
-      <p class="page-subtitle">上游成功率、前缀缓存命中率、子 Key 健康与运行态资源</p>
+      <p class="page-subtitle">上游成功率、缓存命中与来源 IP 监控</p>
     </div>
     <div class="toolbar-group">
       <select class="filter-select" id="monHoursSelect" onchange="loadMonitor()" aria-label="监控时间范围">
@@ -2230,10 +2349,6 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
         <option value="168" selected>最近 7 天</option>
         <option value="720">最近 30 天</option>
       </select>
-      <button class="btn btn-outline btn-sm" type="button" onclick="loadMonitor()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>刷新</span>
-      </button>
     </div>
   </div>
   <div id="monitorRuntimeStrip"></div>
@@ -2247,7 +2362,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   <div class="page-head">
     <div class="page-title-block">
       <h2 class="page-title">请求日志</h2>
-      <p class="page-subtitle">按渠道、模型、端点或 IP 排查每次调用延迟、首字耗时与缓存命中</p>
+      <p class="page-subtitle">逐条排查调用延迟、首字耗时与缓存命中</p>
     </div>
     <div class="toolbar-group">
       <select class="filter-select" id="logHoursSelect" onchange="logsOffset=0;loadLogs()" aria-label="日志时间范围">
@@ -2256,13 +2371,8 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
         <option value="168">最近 7 天</option>
         <option value="720">最近 30 天</option>
       </select>
-      <button class="btn btn-outline btn-sm" type="button" onclick="exportLogsCsv()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span>导出 CSV</span>
-      </button>
-      <button class="btn btn-outline btn-sm" type="button" onclick="loadLogs()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>刷新</span>
+      <button class="btn btn-outline btn-icon-sm" type="button" onclick="exportLogsCsv()" aria-label="导出 CSV" title="导出日志 CSV">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       </button>
     </div>
   </div>
@@ -2295,7 +2405,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   <div class="page-head">
     <div class="page-title-block">
       <h2 class="page-title">用量统计</h2>
-      <p class="page-subtitle">各客户端 API Key Token 消耗、缓存节省与全站模型排行</p>
+      <p class="page-subtitle">按客户端 Key 与模型归因消耗明细</p>
     </div>
     <div class="toolbar-group">
       <select class="filter-select" id="usDaysSelect" onchange="loadUsage()" aria-label="用量统计天数">
@@ -2303,13 +2413,8 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
         <option value="7" selected>最近 7 天</option>
         <option value="30">最近 30 天</option>
       </select>
-      <button class="btn btn-outline btn-sm" type="button" onclick="exportUsageCsv()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span>导出 CSV</span>
-      </button>
-      <button class="btn btn-outline btn-sm" type="button" onclick="loadUsage()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>刷新</span>
+      <button class="btn btn-outline btn-icon-sm" type="button" onclick="exportUsageCsv()" aria-label="导出 CSV" title="导出用量 CSV">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       </button>
     </div>
   </div>
@@ -2327,20 +2432,15 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   <div class="page-head">
     <div class="page-title-block">
       <h2 class="page-title">渠道管理</h2>
-      <p class="page-subtitle">配置上游协议、OAuth 账号池、模型映射别名并一键探测连通性</p>
+      <p class="page-subtitle">上游协议、OAuth 额度、模型映射与测活</p>
     </div>
     <div class="toolbar-group">
+      <button class="btn btn-outline btn-icon-sm" type="button" onclick="exportConfigBackup()" aria-label="导出配置备份" title="导出 JSON 配置备份">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </button>
       <button class="btn btn-primary btn-sm" type="button" onclick="openChannelTypePicker()">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         <span>添加渠道</span>
-      </button>
-      <button class="btn btn-outline btn-sm" type="button" onclick="exportConfigBackup()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span>导出备份</span>
-      </button>
-      <button class="btn btn-outline btn-sm" type="button" onclick="loadChannels()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>重载</span>
       </button>
     </div>
   </div>
@@ -2357,18 +2457,13 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
 <section class="page" id="page-keys">
   <div class="page-head">
     <div class="page-title-block">
-      <h2 class="page-title">API Key 管理</h2>
-      <p class="page-subtitle">管理客户端密钥权限、有效期、额度充值与一键接入示例</p>
+      <h2 class="page-title">API Key 管理 <span class="title-count" id="keyCount">0</span></h2>
+      <p class="page-subtitle">密钥权限、有效期、额度充值与接入示例</p>
     </div>
     <div class="toolbar-group">
-      <span class="badge badge-purple" id="keyCount">0 个 Key</span>
       <button class="btn btn-primary btn-sm" type="button" onclick="openKeyEditor('')">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>新建 API Key</span>
-      </button>
-      <button class="btn btn-outline btn-sm" type="button" onclick="loadKeys()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>刷新</span>
+        <span>新建 Key</span>
       </button>
     </div>
   </div>
@@ -2942,6 +3037,15 @@ function fmtShort(n) {
   return v.toLocaleString();
 }
 
+function fmtAxis(n) {
+  const v = Number(n || 0);
+  if (v === 0) return '0';
+  if (v >= 1e9) return +(v / 1e9).toFixed(1) + 'B';
+  if (v >= 1e6) return +(v / 1e6).toFixed(1) + 'M';
+  if (v >= 1e3) return +(v / 1e3).toFixed(1) + 'K';
+  return String(Math.round(v));
+}
+
 function fmtTokens(n) {
   const v = Number(n || 0);
   if (v >= 1e9) return (v / 1e9).toFixed(2) + 'B';
@@ -2966,6 +3070,17 @@ function fmtUptime(sec) {
   if (d > 0) return `${d}天 ${h}小时`;
   if (h > 0) return `${h}小时 ${m}分`;
   return `${m}分 ${s % 60}秒`;
+}
+
+function fmtUptimeShort(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m`;
+  return `${s}s`;
 }
 
 function fmtCost(v) {
@@ -3363,6 +3478,12 @@ $$('.desktop-nav-item, .tabbar-item').forEach(btn => {
 });
 
 function refreshAll() {
+  const btn = $('#btnGlobalRefresh');
+  if (btn) {
+    btn.classList.add('spinning');
+    clearTimeout(btn._spinTimer);
+    btn._spinTimer = setTimeout(() => btn.classList.remove('spinning'), 750);
+  }
   checkPing();
   switchTab(activeTab);
 }
@@ -3395,14 +3516,18 @@ async function loadOverview() {
 function renderOverviewKpis() {
   const { stats, usage } = ovCache;
   const totalReqs = (stats?.model_request_counts || []).reduce((s, m) => s + (m.count || 0), 0);
+  const chList = stats?.channel_success_rates || [];
+  const chReqs = chList.reduce((s, c) => s + (c.total_requests || 0), 0);
+  const chOk = chList.reduce((s, c) => s + Math.round((c.total_requests || 0) * (c.success_rate || 0)), 0);
+  const succPct = chReqs > 0 ? ((chOk / chReqs) * 100).toFixed(1) : '100.0';
   const totalTokens = usage.reduce((s, u) => s + (u.total_tokens || 0), 0);
   const totalPrompt = usage.reduce((s, u) => s + (u.total_prompt_tokens || 0), 0);
   const totalComp = usage.reduce((s, u) => s + (u.total_completion_tokens || 0), 0);
   const totalCached = usage.reduce((s, u) => s + (u.total_cached_tokens || 0), 0)
-    || (stats?.channel_success_rates || []).reduce((s, c) => s + (c.cached_tokens || 0), 0);
+    || chList.reduce((s, c) => s + (c.cached_tokens || 0), 0);
   const cacheRate = totalPrompt > 0 ? ((totalCached / totalPrompt) * 100).toFixed(1) : '0.0';
   const activeModels = new Set((stats?.model_request_counts || []).map(m => m.model).filter(Boolean)).size;
-  const activeCh = (stats?.channel_success_rates || []).filter(c => c.active !== false).length;
+  const activeCh = chList.filter(c => c.active !== false).length;
 
   $('#metricsGrid').innerHTML = `
     <div class="kpi-card">
@@ -3411,7 +3536,7 @@ function renderOverviewKpis() {
         <span class="kpi-icon indigo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
       </div>
       <div class="kpi-val">${fmtShort(totalReqs)}</div>
-      <div class="kpi-sub">${activeCh} 个活跃渠道参与调度</div>
+      <div class="kpi-sub">成功率 ${succPct}% · ${activeCh} 渠道</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-top">
@@ -3419,15 +3544,15 @@ function renderOverviewKpis() {
         <span class="kpi-icon blue"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
       </div>
       <div class="kpi-val">${fmtShort(totalTokens)}</div>
-      <div class="kpi-sub">缓存复用 ${fmtShort(totalCached)} (${cacheRate}%)</div>
+      <div class="kpi-sub">入 ${fmtShort(totalPrompt)} · 出 ${fmtShort(totalComp)}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-top">
-        <span class="kpi-label">输入 / 输出</span>
+        <span class="kpi-label">缓存命中率</span>
         <span class="kpi-icon emerald"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></span>
       </div>
-      <div class="kpi-val sm">${fmtShort(totalPrompt)}<span class="sep">/</span>${fmtShort(totalComp)}</div>
-      <div class="kpi-sub">输入占比 ${totalTokens > 0 ? ((totalPrompt / totalTokens) * 100).toFixed(0) : 0}%</div>
+      <div class="kpi-val">${cacheRate}%</div>
+      <div class="kpi-sub">复用 ${fmtShort(totalCached)} Tokens</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-top">
@@ -3545,7 +3670,7 @@ function renderTrendChart() {
         y: {
           beginAtZero: true,
           grid: { color: pal.grid, drawBorder: false },
-          ticks: { color: pal.tick, font: { size: 11 }, callback: v => fmtShort(v) }
+          ticks: { color: pal.tick, font: { size: 11 }, callback: v => fmtAxis(v) }
         }
       }
     }
@@ -3711,14 +3836,23 @@ async function loadMonitor() {
       const gov = runtime.resource_governor || {};
       const memPct = gov.cgroup_memory_limit_bytes > 0
         ? ((gov.cgroup_memory_current_bytes / gov.cgroup_memory_limit_bytes) * 100).toFixed(1) + '%'
-        : '-';
+        : '';
       $('#monitorRuntimeStrip').innerHTML = `
-        <div class="runtime-strip">
-          <div class="rt-item"><span class="rt-lbl">网关运行时</span><span class="rt-val">Rust v${esc(runtime.version || '-')} · 运行 ${esc(fmtUptime(runtime.uptime_seconds))}</span></div>
-          <div class="rt-item"><span class="rt-lbl">容器内存占用</span><span class="rt-val">${fmtBytes(gov.cgroup_memory_current_bytes)} (${memPct})</span></div>
-          <div class="rt-item"><span class="rt-lbl">连接 / 句柄</span><span class="rt-val">${gov.tcp_connections ?? 0} TCP · ${gov.open_file_descriptors ?? 0} FD</span></div>
-          <div class="rt-item"><span class="rt-lbl">配置与连接池</span><span class="rt-val">${runtime.provider_count ?? 0} 渠道 · ${runtime.upstream_http_clients?.pooled_clients ?? 0} 池化客户端</span></div>
-        </div>`;
+        <button class="runtime-banner" type="button" onclick="openRuntimeModal()" title="点击查看完整运行态诊断">
+          <div class="rt-banner-head">
+            <div class="rt-banner-left">
+              <span class="status-dot"></span>
+              <span class="rt-banner-ver">Rust v${esc(runtime.version || '-')}</span>
+              <span class="rt-banner-uptime">运行 ${esc(fmtUptimeShort(runtime.uptime_seconds))}</span>
+            </div>
+            <span class="rt-banner-more">详情 ›</span>
+          </div>
+          <div class="rt-banner-grid">
+            <div class="rt-chip"><span class="rt-lbl">内存${memPct ? ` (${memPct})` : ''}</span><span class="rt-val">${fmtBytes(gov.cgroup_memory_current_bytes)}</span></div>
+            <div class="rt-chip"><span class="rt-lbl">TCP / FD</span><span class="rt-val">${gov.tcp_connections ?? 0} · ${gov.open_file_descriptors ?? 0}</span></div>
+            <div class="rt-chip"><span class="rt-lbl">渠道 / 连接池</span><span class="rt-val">${runtime.provider_count ?? 0} · ${runtime.upstream_http_clients?.pooled_clients ?? 0}</span></div>
+          </div>
+        </button>`;
     } else {
       $('#monitorRuntimeStrip').innerHTML = '';
     }
@@ -3726,7 +3860,6 @@ async function loadMonitor() {
     const ch = (stats.channel_success_rates || []).slice().sort((a, b) => (b.total_requests || 0) - (a.total_requests || 0));
     const cm = stats.channel_model_success_rates || [];
     const ips = stats.ip_request_counts || [];
-    const eps = stats.endpoint_request_counts || [];
     const retentionDays = Number(stats.stats_retention_days || 30);
     const windowText = hours >= 24 ? `最近 ${Math.round(hours / 24)} 天` : `最近 ${hours} 小时`;
 
@@ -3734,13 +3867,11 @@ async function loadMonitor() {
     const archivedChannels = ch.filter(c => c.active === false);
     const totalReqs = ch.reduce((s, c) => s + (c.total_requests || 0), 0);
     const okReqs = ch.reduce((s, c) => s + Math.round((c.total_requests || 0) * (c.success_rate || 0)), 0);
+    const failReqs = Math.max(0, totalReqs - okReqs);
     const gSucc = totalReqs > 0 ? (okReqs / totalReqs * 100).toFixed(1) : '100.0';
-    const totalPrompt = ch.reduce((s, c) => s + (c.prompt_tokens || 0), 0);
-    const totalCached = ch.reduce((s, c) => s + (c.cached_tokens || 0), 0);
-    const gCache = totalPrompt > 0 ? (totalCached / totalPrompt * 100).toFixed(1) : '0.0';
-    const activeUniqueModels = new Set(cm.filter(m => m.active !== false).map(m => m.model)).size;
 
     const succColor = Number(gSucc) >= 95 ? 'var(--success)' : Number(gSucc) >= 80 ? 'var(--warning)' : 'var(--danger)';
+    const failColor = failReqs === 0 ? 'var(--success)' : failReqs <= 20 ? 'var(--warning)' : 'var(--danger)';
     const cacheColor = r => (r >= 0.6 ? 'var(--success)' : r >= 0.25 ? 'var(--primary)' : 'var(--warning)');
 
     const renderChCard = (c, archived) => {
@@ -3753,18 +3884,20 @@ async function loadMonitor() {
       const extra = models.slice(4);
       const cRate = Number(c.cache_hit_rate || 0);
       const cPct = Math.max(0, Math.min(100, cRate * 100));
+      const cBarW = cPct > 0 ? Math.max(2.5, cPct).toFixed(1) : '0';
 
       const renderModelRow = m => {
         const mr = Number(m.success_rate || 0);
         const mc = mr >= 0.95 ? 'var(--success)' : mr >= 0.7 ? 'var(--warning)' : 'var(--danger)';
         const mp = Math.max(0, Math.min(100, Number(m.cache_hit_rate || 0) * 100));
+        const mpBarW = mp > 0 ? Math.max(2.5, mp).toFixed(1) : '0';
         return `<div class="mon-model-row">
           <div class="mon-model-line">
             <span class="mon-model-name" title="${esc(m.model)}">${esc(m.model)}</span>
             <span class="mon-model-stat">${m.total_requests} 次 · <strong style="color:${mc}">${(mr * 100).toFixed(0)}%</strong></span>
           </div>
           ${m.prompt_tokens ? `<div class="mon-model-cache">
-            <div class="progress-track"><div class="progress-fill" style="width:${mp.toFixed(1)}%;background:${cacheColor(m.cache_hit_rate || 0)}"></div></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${mpBarW}%;background:${cacheColor(m.cache_hit_rate || 0)}"></div></div>
             <span style="color:${cacheColor(m.cache_hit_rate || 0)};font-weight:600">${mp.toFixed(1)}%</span>
             <span style="color:var(--text-muted)">${fmtTokens(m.cached_tokens)}/${fmtTokens(m.prompt_tokens)}</span>
           </div>` : ''}
@@ -3788,7 +3921,7 @@ async function loadMonitor() {
             <span class="cache-meter-title">前缀缓存命中 <span class="badge badge-purple">${cPct.toFixed(1)}%</span></span>
             <span class="cache-meter-nums">${fmtTokens(c.cached_tokens)} / ${fmtTokens(c.prompt_tokens)}</span>
           </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${cPct.toFixed(1)}%;background:${cacheColor(cRate)}"></div></div>
+          <div class="progress-track"><div class="progress-fill" style="width:${cBarW}%;background:${cacheColor(cRate)}"></div></div>
         </div>` : ''}
         ${models.length ? `<div class="mon-models">
           ${vis.map(renderModelRow).join('')}
@@ -3796,19 +3929,18 @@ async function loadMonitor() {
           <button class="mini-btn" type="button" data-extra="${extra.length}" onclick="toggleMonModels(this)">展开其余 ${extra.length} 个模型 ▾</button>` : ''}
         </div>` : ''}
         <div class="mon-card-foot">
+          <span style="font-size:11.5px;color:var(--text-muted)">${models.length} 个模型有调用</span>
           <button class="mini-btn" type="button" data-action="mon-rankings" data-provider="${esc(c.provider)}">上游 Key 排行</button>
-          ${!archived ? `<button class="mini-btn" type="button" data-action="mon-test" data-provider="${esc(c.provider)}">测活</button>` : ''}
         </div>
       </div>`;
     };
 
     let html = '';
     if (ch.length) {
-      html += `<div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">总调用量</span><span class="kpi-icon indigo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span></div><div class="kpi-val">${totalReqs.toLocaleString()}</div><div class="kpi-sub">成功 ${okReqs.toLocaleString()} 次 (${gSucc}%)</div></div>
-        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">全局成功率</span><span class="kpi-icon emerald"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg></span></div><div class="kpi-val" style="color:${succColor}">${gSucc}%</div><div class="kpi-sub">${activeChannels.length} 在线 · ${archivedChannels.length} 归档</div></div>
-        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">缓存命中率</span><span class="kpi-icon blue"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span></div><div class="kpi-val" style="color:${cacheColor(Number(gCache)/100)}">${gCache}%</div><div class="kpi-sub">复用 ${fmtTokens(totalCached)} / 输入 ${fmtTokens(totalPrompt)}</div></div>
-        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">监控活跃模型</span><span class="kpi-icon amber"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span></div><div class="kpi-val">${activeUniqueModels}</div><div class="kpi-sub">统计窗口：${windowText}</div></div>
+      html += `<div class="summary-strip-3">
+        <div class="summary-tile"><span class="summary-tile-lbl">全局成功率</span><span class="summary-tile-val" style="color:${succColor}">${gSucc}%</span><span class="summary-tile-sub">成功 ${fmtShort(okReqs)} 次</span></div>
+        <div class="summary-tile"><span class="summary-tile-lbl">异常请求</span><span class="summary-tile-val" style="color:${failColor}">${failReqs.toLocaleString()}</span><span class="summary-tile-sub">总计 ${fmtShort(totalReqs)} 次</span></div>
+        <div class="summary-tile"><span class="summary-tile-lbl">活跃渠道</span><span class="summary-tile-val">${activeChannels.length}</span><span class="summary-tile-sub">${archivedChannels.length ? `${archivedChannels.length} 个历史归档` : windowText}</span></div>
       </div>`;
       html += `<div class="cards-grid-2">${activeChannels.map(c => renderChCard(c, false)).join('')}</div>`;
       if (archivedChannels.length) {
@@ -3818,28 +3950,18 @@ async function loadMonitor() {
       html += `<div style="text-align:center;font-size:12px;color:var(--text-muted);margin:6px 0 16px">统计数据保留最近 ${retentionDays} 天，超期自动清理</div>`;
     }
 
-    if (ips.length || eps.length) {
-      const epTotal = eps.reduce((s, e) => s + (e.count || 0), 0);
-      html += `<div class="cards-grid-2">
-        <div class="card" style="margin-bottom:0">
-          <div class="card-head">
-            <div class="card-title">请求来源 IP 统计 <span class="badge">${windowText}</span></div>
-            ${ips.length > 6 ? `<button class="mini-btn" id="ipToggleBtn" type="button" onclick="toggleIpRows(${ips.length})">展开全部 (${ips.length})</button>` : ''}
-          </div>
-          ${ips.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>IP 地址</th><th style="text-align:right">请求次数</th></tr></thead><tbody>
-            ${ips.map((item, idx) => `<tr class="${idx >= 6 ? 'ip-extra' : ''}" style="${idx >= 6 ? 'display:none' : ''}">
-              <td class="mono">${esc(item.ip && item.ip !== 'unknown' ? item.ip : '未识别 IP')}</td>
-              <td style="text-align:right;font-weight:700;font-variant-numeric:tabular-nums">${Number(item.count || 0).toLocaleString()}</td>
-            </tr>`).join('')}
-          </tbody></table></div>` : renderEmptyState('暂无 IP 数据')}
+    if (ips.length) {
+      html += `<div class="card">
+        <div class="card-head">
+          <div class="card-title">请求来源 IP 统计 <span class="badge">${windowText}</span></div>
+          ${ips.length > 6 ? `<button class="mini-btn" id="ipToggleBtn" type="button" onclick="toggleIpRows(${ips.length})">展开全部 (${ips.length})</button>` : ''}
         </div>
-        <div class="card" style="margin-bottom:0">
-          <div class="card-head"><div class="card-title">协议端点调用量 <span class="badge">${windowText}</span></div></div>
-          ${eps.length ? `<div class="endpoint-bars">${eps.map(e => {
-            const pct = epTotal > 0 ? ((e.count / epTotal) * 100).toFixed(1) : '0.0';
-            return `<div class="ep-row"><div class="ep-head"><span class="ep-name">${esc(e.endpoint || '-')}</span><span class="ep-stat"><b>${Number(e.count || 0).toLocaleString()}</b> (${pct}%)</span></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(2, Number(pct))}%"></div></div></div>`;
-          }).join('')}</div>` : renderEmptyState('暂无端点数据')}
-        </div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>IP 地址</th><th style="text-align:right">请求次数</th></tr></thead><tbody>
+          ${ips.map((item, idx) => `<tr class="${idx >= 6 ? 'ip-extra' : ''}" style="${idx >= 6 ? 'display:none' : ''}">
+            <td class="mono">${esc(item.ip && item.ip !== 'unknown' ? item.ip : '未识别 IP')}</td>
+            <td style="text-align:right;font-weight:700;font-variant-numeric:tabular-nums">${Number(item.count || 0).toLocaleString()}</td>
+          </tr>`).join('')}
+        </tbody></table></div>
       </div>`;
     }
 
@@ -4130,11 +4252,10 @@ function renderUsageFiltered() {
   const sortedKeys = Object.entries(keyAgg).sort((a, b) => b[1].total - a[1].total);
   const sortedModels = Object.entries(modelAgg).sort((a, b) => b[1].tokens - a[1].tokens);
 
-  let html = `<div class="kpi-grid">
-    <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">客户端总消耗</span><span class="kpi-icon indigo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span></div><div class="kpi-val">${fmtShort(totalTokens)}</div><div class="kpi-sub">${sortedKeys.length} 个活跃客户端 Key</div></div>
-    <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">输入 / 输出</span><span class="kpi-icon emerald"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/></svg></span></div><div class="kpi-val sm">${fmtShort(totalPrompt)}<span class="sep">/</span>${fmtShort(totalComp)}</div><div class="kpi-sub">总请求 ${totalReqs.toLocaleString()} 次</div></div>
-    <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">缓存节省</span><span class="kpi-icon blue"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span></div><div class="kpi-val">${fmtShort(totalCached)}</div><div class="kpi-sub">输入缓存命中率 ${cacheRate}%</div></div>
-    <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">估算费用</span><span class="kpi-icon amber"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span></div><div class="kpi-val">${fmtCost(totalCost)}</div><div class="kpi-sub">按通道单价统计</div></div>
+  let html = `<div class="summary-strip-3">
+    <div class="summary-tile"><span class="summary-tile-lbl">活跃客户端 Key</span><span class="summary-tile-val">${sortedKeys.length}</span><span class="summary-tile-sub">${sortedModels.length} 个调用模型</span></div>
+    <div class="summary-tile"><span class="summary-tile-lbl">客户端总消耗</span><span class="summary-tile-val">${fmtShort(totalTokens)}</span><span class="summary-tile-sub">${totalReqs.toLocaleString()} 次调用</span></div>
+    <div class="summary-tile"><span class="summary-tile-lbl">估算费用</span><span class="summary-tile-val">${fmtCost(totalCost)}</span><span class="summary-tile-sub">缓存复用 ${cacheRate}%</span></div>
   </div>`;
 
   html += `<div class="section-bar"><span class="section-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>各 API Key 用量明细 (${sortedKeys.length})</span></div>`;
@@ -4363,37 +4484,43 @@ function renderSingleChannelCard(p, i, searchQuery) {
     probeHtml = `<div class="ch-probe-result err">✗ 探测失败：${esc(probe.error || '连接异常')}</div>`;
   }
 
+  const hostOrType = isAntigravity
+    ? `<span class="badge badge-blue">Antigravity · ${agCount} 账号</span>`
+    : isCodex
+      ? '<span class="badge badge-purple">Codex OAuth</span>'
+      : p.base_url
+        ? `<span class="ch-url-hint" title="${esc(p.base_url)}">${esc(safeHostHint(p.base_url))}</span>`
+        : '';
+
   return `<div class="ch-card" data-provider-idx="${i}">
     <div class="ch-top">
-      <div class="ch-title-col">
-        <div class="ch-name-line">
-          <span class="status-dot"></span>
-          <span class="ch-name" title="${esc(p.provider || '')}">${esc(p.provider || 'Provider ' + (i + 1))}</span>
-        </div>
-        <div class="ch-meta-pills">
-          <span class="badge badge-purple">${models.length} 模型</span>
-          ${isAntigravity ? `<span class="badge badge-blue">Antigravity · ${agCount} 账号</span>` : ''}
-          ${isCodex ? '<span class="badge badge-purple">Codex OAuth</span>' : ''}
-          ${p.preferences?.proxy ? `<span class="badge badge-amber" title="${esc(p.preferences.proxy)}">代理</span>` : ''}
-          ${cacheEnabled ? `<span class="badge badge-green">缓存 · ${esc(cacheRetention)}</span>` : ''}
-          ${!isAntigravity && !isCodex && p.base_url ? `<span class="ch-url-hint">${esc(safeHostHint(p.base_url))}</span>` : ''}
-        </div>
+      <div class="ch-name-line">
+        <span class="status-dot"></span>
+        <span class="ch-name" title="${esc(p.provider || '')}">${esc(p.provider || 'Provider ' + (i + 1))}</span>
       </div>
+      ${hostOrType}
+    </div>
+    <div class="ch-meta-pills">
+      <span class="badge badge-purple">${models.length} 模型</span>
+      ${cacheEnabled ? `<span class="badge badge-green">缓存 · ${esc(cacheRetention)}</span>` : ''}
+      ${p.preferences?.proxy ? `<span class="badge badge-amber" title="${esc(p.preferences.proxy)}">代理</span>` : ''}
+    </div>
+    ${probeHtml}
+    ${isAntigravity ? `<div class="quota-box" id="quota-box-${i}" data-provider="${esc(p.provider || '')}"></div>` : ''}
+    <div class="ch-body ${autoOpen ? 'open' : ''}" id="ch-body-${i}">
+      ${models.length
+        ? `<div class="tags">${models.map(m => renderModelTag(m, searchQuery)).join('')}</div>`
+        : '<div style="font-size:12px;color:var(--text-muted)">未配置模型，点击「编辑」拉取或添加</div>'}
+    </div>
+    <div class="ch-foot">
+      <button class="mini-btn" type="button" data-action="ch-expand" data-idx="${i}" data-count="${models.length}">${autoOpen ? '收起模型 ▴' : `模型 (${models.length}) ▾`}</button>
       <div class="ch-actions">
         <button class="mini-btn" type="button" data-action="ch-test" data-provider="${esc(p.provider || '')}" title="探测上游连通性与耗时">测活</button>
-        <button class="mini-btn" type="button" data-action="ch-expand" data-idx="${i}">${autoOpen ? '收起' : '展开'}</button>
         <button class="btn btn-outline btn-xs" type="button" data-action="ch-edit" data-idx="${i}">编辑</button>
         <button class="btn btn-danger btn-xs" type="button" data-action="ch-delete" data-idx="${i}" aria-label="删除渠道" title="删除渠道">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
       </div>
-    </div>
-    ${probeHtml}
-    <div class="ch-body ${autoOpen ? 'open' : ''}" id="ch-body-${i}">
-      ${isAntigravity ? `<div class="quota-box" id="quota-box-${i}" data-provider="${esc(p.provider || '')}"></div>` : ''}
-      ${models.length
-        ? `<div class="tags">${models.map(m => renderModelTag(m, searchQuery)).join('')}</div>`
-        : '<div style="font-size:12px;color:var(--text-muted)">未配置模型，点击「编辑」拉取或添加</div>'}
     </div>
   </div>`;
 }
@@ -4424,7 +4551,12 @@ function renderChannelsView() {
     $('#channelsContent').innerHTML = `
       <div class="section-bar"><span class="section-title">路由反查命中 ${matched.length} 个渠道</span></div>
       <div class="cards-grid-2">${matched.map(({ p, idx }) => renderSingleChannelCard(p, idx, query)).join('')}</div>`;
-    matched.forEach(({ p, idx }) => renderQuotaForChannel(idx, p.provider));
+    matched.forEach(({ p, idx }) => {
+      if (getProviderCategory(p) === 'antigravity') {
+        if (!QUOTA_CACHE[p.provider]) loadQuota(idx, false);
+        else renderQuotaForChannel(idx, p.provider);
+      }
+    });
     return;
   }
 
@@ -4441,7 +4573,12 @@ function renderChannelsView() {
       </button>`).join('')}
     </div>
     <div class="cards-grid-2">${list.map(({ p, i }) => renderSingleChannelCard(p, i, '')).join('')}</div>`;
-  list.forEach(({ p, i }) => renderQuotaForChannel(i, p.provider));
+  list.forEach(({ p, i }) => {
+    if (getProviderCategory(p) === 'antigravity') {
+      if (!QUOTA_CACHE[p.provider]) loadQuota(i, false);
+      else renderQuotaForChannel(i, p.provider);
+    }
+  });
 }
 
 async function testChannelHealth(providerName, triggerBtn) {
@@ -4510,14 +4647,40 @@ function channelAccounts(p) {
 }
 
 function renderQuotaWindowRow(label, win) {
-  if (!win || win.remaining == null) {
-    return `<div class="quota-window"><div class="quota-window-head"><span>${esc(label)}</span><span class="quota-window-value muted">未提供</span></div><div class="quota-bar"><span class="quota-bar-fill" style="width:0%"></span></div></div>`;
+  if (!win || win.remaining == null) return '';
+  if (win.disabled) {
+    return `<div class="quota-window">
+      <div class="quota-window-head"><span>${esc(label)}</span><span class="quota-window-value muted">受周限额限制 · 暂不可用</span></div>
+      <div class="quota-bar"><span class="quota-bar-fill disabled" style="width:0%"></span></div>
+    </div>`;
   }
   const v = Math.max(0, Math.min(1, Number(win.remaining)));
   const pct = Math.round(v * 100);
   const cls = quotaBarClass(v);
   const reset = quotaCountdown(win.reset_time);
-  return `<div class="quota-window"><div class="quota-window-head"><span>${esc(label)}</span><span class="quota-window-value ${cls}">${v >= 0.999 ? '可用' : `剩余 ${pct}%`}${reset ? ` · ${reset}` : ''}</span></div><div class="quota-bar"><span class="quota-bar-fill ${cls}" style="width:${Math.max(2, pct)}%"></span></div></div>`;
+  const statusText = pct <= 0 ? '已耗尽 (0%)' : `${pct}%`;
+  const barW = pct <= 0 ? 0 : Math.max(3, pct);
+  return `<div class="quota-window">
+    <div class="quota-window-head"><span>${esc(label)}</span><span class="quota-window-value ${cls}">${statusText}${reset ? ` · ${reset}后刷新` : ''}</span></div>
+    <div class="quota-bar"><span class="quota-bar-fill ${cls}" style="width:${barW}%"></span></div>
+  </div>`;
+}
+
+function renderQuotaGroupsMarkup(groups) {
+  if (!groups || !groups.length) return '<div style="font-size:11.5px;color:var(--text-muted)">暂无额度数据</div>';
+  return groups.map(g => {
+    const fiveRow = renderQuotaWindowRow('5 小时限额', g.five_hour);
+    const weekRow = renderQuotaWindowRow('周限额', g.weekly);
+    const rows = fiveRow + weekRow;
+    if (!rows) return '';
+    return `<div class="quota-group">
+      <div class="quota-group-head">
+        <span class="quota-group-title">${esc(g.label)}</span>
+        ${g.model_count ? `<span class="quota-group-count">${g.model_count} 个模型</span>` : ''}
+      </div>
+      ${rows}
+    </div>`;
+  }).filter(Boolean).join('') || '<div style="font-size:11.5px;color:var(--text-muted)">暂无可用限额分组</div>';
 }
 
 function renderQuotaForChannel(idx, providerName) {
@@ -4529,29 +4692,28 @@ function renderQuotaForChannel(idx, providerName) {
     return;
   }
   if (st.status === 'loading') {
-    box.innerHTML = '<div style="font-size:12px;color:var(--text-muted);padding:4px 0">正在查询上游额度…</div>';
+    box.innerHTML = '<div class="quota-card"><div style="font-size:12px;color:var(--text-muted);padding:2px 0">正在查询上游额度…</div></div>';
     return;
   }
   if (st.status === 'error') {
     box.innerHTML = `<div class="ch-probe-result err"><span>额度获取失败：${esc(st.message)}</span><button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}" style="margin-left:auto">重试</button></div>`;
     return;
   }
+  const refreshIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>';
   if (st.accounts) {
     const blocks = st.accounts.map(acc => {
       if (!acc.ok) {
         return `<div class="quota-account"><div class="quota-account-head"><span class="quota-account-mail">${esc(acc.email || '未知账号')}</span><span class="badge badge-red">失败</span></div><div style="font-size:11.5px;color:var(--danger)">${esc(acc.error || '未知错误')}</div></div>`;
       }
       const plan = formatQuotaPlan(acc.plan);
-      const groups = (acc.groups || []).map(g => `<div class="quota-group"><div class="quota-group-title">${esc(g.label)}</div>${renderQuotaWindowRow('5 小时', g.five_hour)}${renderQuotaWindowRow('周限额', g.weekly)}</div>`).join('');
-      return `<div class="quota-account"><div class="quota-account-head"><span class="quota-account-mail">${esc(acc.email || '账号')}</span><span class="quota-plan ${plan.cls}">${esc(plan.name)}</span></div>${groups || '<div style="font-size:11.5px;color:var(--text-muted)">暂无限额分组</div>'}</div>`;
+      return `<div class="quota-account"><div class="quota-account-head"><span class="quota-account-mail">${esc(acc.email || '账号')}</span><span class="quota-plan ${plan.cls}">${esc(plan.name)}</span></div>${renderQuotaGroupsMarkup(acc.groups)}</div>`;
     }).join('');
-    box.innerHTML = `<div class="quota-card"><div class="quota-head"><span class="quota-title">Antigravity 额度 (${st.accounts.length} 账号)</span><button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}">刷新</button></div>${blocks}</div>`;
+    box.innerHTML = `<div class="quota-card"><div class="quota-head"><span class="quota-title">上游额度 (${st.accounts.length} 账号)</span><button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}" title="重新拉取额度" style="width:28px;padding:0">${refreshIcon}</button></div>${blocks}</div>`;
     return;
   }
   const d = st.data || {};
   const plan = formatQuotaPlan(d.plan);
-  const groups = (d.groups || []).map(g => `<div class="quota-group"><div class="quota-group-title">${esc(g.label)}</div>${renderQuotaWindowRow('5 小时', g.five_hour)}${renderQuotaWindowRow('周限额', g.weekly)}</div>`).join('');
-  box.innerHTML = `<div class="quota-card"><div class="quota-head"><span class="quota-title">Antigravity 额度 <span class="quota-plan ${plan.cls}">${esc(plan.name)}</span></span><button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}">刷新</button></div>${groups || '<div style="font-size:11.5px;color:var(--text-muted)">暂无额度数据</div>'}</div>`;
+  box.innerHTML = `<div class="quota-card"><div class="quota-head"><span class="quota-title">上游额度 <span class="quota-plan ${plan.cls}">${esc(plan.name)}</span></span><button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}" title="重新拉取额度" style="width:28px;padding:0">${refreshIcon}</button></div>${renderQuotaGroupsMarkup(d.groups)}</div>`;
 }
 
 async function loadQuota(idx, force) {
@@ -5251,7 +5413,7 @@ function renderKeysView() {
     .filter(k => !adminKeys.includes(k));
   const query = ($('#keyListSearch')?.value || '').trim().toLowerCase();
 
-  $('#keyCount').textContent = `${allKeys.length} 个 Key`;
+  $('#keyCount').textContent = String(allKeys.length);
 
   const nowSec = Math.floor(Date.now() / 1000);
   const filtered = allKeys.filter(k => {
@@ -5781,7 +5943,6 @@ document.addEventListener('click', e => {
   const act = el.dataset.action;
 
   if (act === 'mon-rankings') return openChannelRankings(el.dataset.provider);
-  if (act === 'mon-test') return testChannelHealth(el.dataset.provider, el);
   if (act === 'log-detail') return openLogDetail(Number(el.dataset.idx));
   if (act === 'ch-test') return testChannelHealth(el.dataset.provider, el);
   if (act === 'ch-edit') return openChannelEditor(Number(el.dataset.idx));
@@ -5791,13 +5952,8 @@ document.addEventListener('click', e => {
     const body = $('#ch-body-' + idx);
     if (!body) return;
     const open = body.classList.toggle('open');
-    el.textContent = open ? '收起' : '展开';
-    if (open) {
-      const p = configData?.providers?.[idx];
-      if (p && getProviderCategory(p) === 'antigravity' && !QUOTA_CACHE[p.provider]) {
-        loadQuota(idx, false);
-      }
-    }
+    const cnt = el.dataset.count ?? '';
+    el.textContent = open ? '收起模型 ▴' : `模型 (${cnt}) ▾`;
     return;
   }
   if (act === 'quota-load') return loadQuota(Number(el.dataset.idx), true);
