@@ -4936,9 +4936,14 @@ function isChannelCardExpanded(p, searchQuery) {
   return true;
 }
 
-function buildQuotaMiniMarkup(providerName) {
+function buildQuotaMiniMarkup(providerName, idx, isAgyCli) {
   const st = QUOTA_CACHE[providerName];
-  if (!st || st.status === 'idle') return '';
+  if (!st || st.status === 'idle') {
+    if (isAgyCli && idx != null) {
+      return `<button type="button" class="ch-quota-pill muted" data-action="quota-load" data-idx="${idx}" style="border:none;cursor:pointer" title="低风控模式：平时不自动探测，点击手动查额">点击查额</button>`;
+    }
+    return '';
+  }
   if (st.status === 'loading') return '<span class="ch-quota-pill muted">查额中…</span>';
   if (st.status === 'error') {
     const needVerify = Boolean(extractGoogleVerifyUrl(st.message));
@@ -5027,7 +5032,7 @@ function renderSingleChannelCard(p, i, searchQuery) {
       ${models.length ? `<span class="badge badge-purple">${models.length} 模型</span>` : '<span class="badge badge-blue">自动发现模型</span>'}
       ${cacheEnabled ? `<span class="badge badge-green">缓存 · ${esc(cacheRetention)}</span>` : ''}
       ${hasAnyProxy ? `<span class="badge badge-amber" title="${esc(p.preferences?.proxy || '账号独立代理')}">代理</span>` : ''}
-      ${(isAntigravity || isAgyCli) ? `<span class="ch-quota-mini" id="ch-quota-mini-${i}">${buildQuotaMiniMarkup(p.provider || '')}</span>` : ''}
+      ${(isAntigravity || isAgyCli) ? `<span class="ch-quota-mini" id="ch-quota-mini-${i}">${buildQuotaMiniMarkup(p.provider || '', i, isAgyCli)}</span>` : ''}
     </div>
     <div class="ch-card-detail">
       ${probeHtml}
@@ -5079,9 +5084,11 @@ function renderChannelsView() {
       <div class="cards-grid-2">${matched.map(({ p, idx }) => renderSingleChannelCard(p, idx, query)).join('')}</div>`;
     matched.forEach(({ p, idx }) => {
       const cat = getProviderCategory(p);
-      if (cat === 'antigravity' || cat === 'agy_cli') {
+      if (cat === 'antigravity') {
         if (!QUOTA_CACHE[p.provider]) loadQuota(idx, false);
         else renderQuotaForChannel(idx, p.provider);
+      } else if (cat === 'agy_cli') {
+        renderQuotaForChannel(idx, p.provider);
       }
     });
     return;
@@ -5104,9 +5111,11 @@ function renderChannelsView() {
     <div class="cards-grid-2">${list.map(({ p, i }) => renderSingleChannelCard(p, i, '')).join('')}</div>`;
   list.forEach(({ p, i }) => {
     const cat = getProviderCategory(p);
-    if (cat === 'antigravity' || cat === 'agy_cli') {
+    if (cat === 'antigravity') {
       if (!QUOTA_CACHE[p.provider]) loadQuota(i, false);
       else renderQuotaForChannel(i, p.provider);
+    } else if (cat === 'agy_cli') {
+      renderQuotaForChannel(i, p.provider);
     }
   });
 }
@@ -5249,8 +5258,10 @@ function renderQuotaErrorMarkup(msg, idx, compact) {
 }
 
 function renderQuotaForChannel(idx, providerName) {
+  const p = configData?.providers?.[idx];
+  const isAgyCli = p ? getProviderCategory(p) === 'agy_cli' : false;
   const mini = $('#ch-quota-mini-' + idx);
-  if (mini) mini.innerHTML = buildQuotaMiniMarkup(providerName);
+  if (mini) mini.innerHTML = buildQuotaMiniMarkup(providerName, idx, isAgyCli);
   const box = $('#quota-box-' + idx);
   if (!box) return;
   const st = QUOTA_CACHE[providerName];
@@ -5259,7 +5270,9 @@ function renderQuotaForChannel(idx, providerName) {
     if (card) card.classList.remove('collapsed');
   }
   if (!st || st.status === 'idle') {
-    box.innerHTML = `<button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}">查看 Antigravity 上游额度</button>`;
+    box.innerHTML = isAgyCli
+      ? `<div class="quota-card"><div class="quota-head" style="margin-bottom:0"><span class="quota-title">上游额度 <span class="badge badge-blue">手动按需查询</span></span><button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}">查询额度</button></div></div>`
+      : `<button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}">查看 Antigravity 上游额度</button>`;
     return;
   }
   if (st.status === 'loading') {
@@ -5626,9 +5639,11 @@ async function refreshAgyCliRuntime() {
       if (info.installed) {
         const ver = info.version ? `agy ${info.version}` : 'agy 已就绪';
         const res = `常驻 ${info.active_residents ?? 0}/${info.max_residents ?? 2}`;
+        const minS = ((info.min_turn_interval_ms ?? 2500) / 1000).toFixed(1);
+        const maxS = (((info.min_turn_interval_ms ?? 2500) + (info.max_turn_jitter_ms ?? 1000)) / 1000).toFixed(1);
         badge.className = 'badge badge-green';
         badge.textContent = `${ver} · ${res}`;
-        badge.title = `${info.binary_path || ''} · 账号并发≤${info.max_concurrent_per_account ?? 1} · 间隔≥${info.min_turn_interval_ms ?? 1200}ms`;
+        badge.title = `${info.binary_path || ''} · 串行并发≤${info.max_concurrent_per_account ?? 1} · 间隔 ${minS}~${maxS}s · 限频 ${info.max_rpm_per_account ?? 4}/分 ${info.max_rph_per_account ?? 40}/时`;
       } else {
         badge.className = 'badge badge-red';
         badge.textContent = '未检测到 agy';

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -16,7 +16,10 @@ const ACP_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_RESIDENTS: usize = 2;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT: usize = 1;
-const DEFAULT_MIN_TURN_INTERVAL_MS: u64 = 1200;
+const DEFAULT_MIN_TURN_INTERVAL_MS: u64 = 2500;
+const DEFAULT_MAX_TURN_JITTER_MS: u64 = 1000;
+const DEFAULT_MAX_RPM_PER_ACCOUNT: usize = 4;
+const DEFAULT_MAX_RPH_PER_ACCOUNT: usize = 40;
 const QUOTA_CACHE_OK_TTL: Duration = Duration::from_secs(300);
 const QUOTA_CACHE_ERR_TTL: Duration = Duration::from_secs(180);
 const QUOTA_FORCE_DEBOUNCE: Duration = Duration::from_secs(10);
@@ -678,6 +681,7 @@ impl Drop for InFlightGuard {
 }
 
 type AccountSemaphoreMap = StdMutex<HashMap<String, Arc<Semaphore>>>;
+type AccountHitsMap = StdMutex<HashMap<String, VecDeque<Instant>>>;
 type QuotaCacheMap = StdMutex<HashMap<String, QuotaCacheEntry>>;
 type ModelsCacheMap = StdMutex<HashMap<String, ModelsCacheEntry>>;
 
@@ -686,6 +690,7 @@ pub struct AgyCliManager {
     residents: Arc<Mutex<HashMap<String, Arc<AcpClient>>>>,
     cooldowns: Arc<StdMutex<HashMap<String, CooldownEntry>>>,
     account_sems: Arc<AccountSemaphoreMap>,
+    account_hits: Arc<AccountHitsMap>,
     last_turn_end: Arc<StdMutex<HashMap<String, Instant>>>,
     in_flight_accounts: Arc<StdMutex<HashMap<String, usize>>>,
     rr_cursor: Arc<AtomicUsize>,
@@ -708,6 +713,7 @@ impl AgyCliManager {
             residents: Arc::new(Mutex::new(HashMap::new())),
             cooldowns: Arc::new(StdMutex::new(HashMap::new())),
             account_sems: Arc::new(StdMutex::new(HashMap::new())),
+            account_hits: Arc::new(StdMutex::new(HashMap::new())),
             last_turn_end: Arc::new(StdMutex::new(HashMap::new())),
             in_flight_accounts: Arc::new(StdMutex::new(HashMap::new())),
             rr_cursor: Arc::new(AtomicUsize::new(0)),
@@ -821,6 +827,9 @@ impl AgyCliManager {
             "idle_timeout_secs": idle_timeout_secs(),
             "max_concurrent_per_account": max_concurrent_per_account(),
             "min_turn_interval_ms": min_turn_interval_ms(),
+            "max_turn_jitter_ms": max_turn_jitter_ms(),
+            "max_rpm_per_account": max_rpm_per_account(),
+            "max_rph_per_account": max_rph_per_account(),
             "accounts": accounts,
         })
     }
@@ -1044,21 +1053,28 @@ impl AgyCliManager {
         }
         let now = Instant::now();
         let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % enabled.len();
-        let mut best_cooling: Option<(Duration, &AgyCliAccount)> = None;
+        let mut best_cooling: Option<(Duration, bool)> = None;
         let mut ready: Vec<&AgyCliAccount> = Vec::with_capacity(enabled.len());
 
         if let Ok(map) = self.cooldowns.lock() {
             for offset in 0..enabled.len() {
                 let acc = enabled[(start + offset) % enabled.len()];
-                match map.get(&acc.account_id) {
-                    Some(entry) if entry.until > now => {
+                if let Some(entry) = map.get(&acc.account_id) {
+                    if entry.until > now {
                         let rem = entry.until.saturating_duration_since(now);
                         if best_cooling.as_ref().is_none_or(|(d, _)| rem < *d) {
-                            best_cooling = Some((rem, acc));
+                            best_cooling = Some((rem, false));
                         }
+                        continue;
                     }
-                    _ => ready.push(acc),
                 }
+                if let Err(wait) = self.check_rate_guard(&acc.account_id) {
+                    if best_cooling.as_ref().is_none_or(|(d, _)| wait < *d) {
+                        best_cooling = Some((wait, true));
+                    }
+                    continue;
+                }
+                ready.push(acc);
             }
         } else {
             return Ok(enabled[start].clone());
@@ -1083,12 +1099,21 @@ impl AgyCliManager {
             return Ok(ready[0].clone());
         }
 
-        let wait_secs = best_cooling
-            .map(|(d, _)| d.as_secs().max(1))
-            .unwrap_or(60);
+        let (wait_secs, is_guard) = best_cooling
+            .map(|(d, g)| (d.as_secs().max(1), g))
+            .unwrap_or((60, false));
+        let msg = if is_guard {
+            format!(
+                "原生 agy 账号已触发低风控频率护栏（每分钟≤{}次 / 每小时≤{}次），请 {wait_secs}s 后重试",
+                max_rpm_per_account(),
+                max_rph_per_account()
+            )
+        } else {
+            format!("所有原生 agy 账号均在冷却保护中，请 {wait_secs}s 后重试")
+        };
         Err(AgyExecError {
             status: 429,
-            message: format!("所有原生 agy 账号均在冷却保护中，请 {wait_secs}s 后重试"),
+            message: msg,
         })
     }
 
@@ -1137,12 +1162,81 @@ impl AgyCliManager {
         Arc::new(Semaphore::new(cap))
     }
 
+    fn check_rate_guard(&self, account_id: &str) -> Result<(), Duration> {
+        let rpm_limit = max_rpm_per_account();
+        let rph_limit = max_rph_per_account();
+        if rpm_limit == 0 && rph_limit == 0 {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let minute = Duration::from_secs(60);
+        let Ok(mut map) = self.account_hits.lock() else {
+            return Ok(());
+        };
+        let Some(queue) = map.get_mut(account_id) else {
+            return Ok(());
+        };
+        while let Some(&front) = queue.front() {
+            if now.saturating_duration_since(front) >= hour {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if rpm_limit > 0 {
+            let mut min_count = 0usize;
+            let mut oldest_in_min: Option<Instant> = None;
+            for &ts in queue.iter() {
+                if now.saturating_duration_since(ts) < minute {
+                    if oldest_in_min.is_none() {
+                        oldest_in_min = Some(ts);
+                    }
+                    min_count += 1;
+                }
+            }
+            if min_count >= rpm_limit {
+                let wait = oldest_in_min
+                    .map(|ts| minute.saturating_sub(now.saturating_duration_since(ts)))
+                    .unwrap_or(Duration::from_secs(15))
+                    .max(Duration::from_secs(1));
+                return Err(wait);
+            }
+        }
+        if rph_limit > 0 && queue.len() >= rph_limit {
+            let wait = queue
+                .front()
+                .map(|&ts| hour.saturating_sub(now.saturating_duration_since(ts)))
+                .unwrap_or(Duration::from_secs(60))
+                .max(Duration::from_secs(1));
+            return Err(wait);
+        }
+        Ok(())
+    }
+
+    fn record_turn_hit(&self, account_id: &str) {
+        let now = Instant::now();
+        let hour = Duration::from_secs(3600);
+        if let Ok(mut map) = self.account_hits.lock() {
+            let queue = map.entry(account_id.to_owned()).or_default();
+            while let Some(&front) = queue.front() {
+                if now.saturating_duration_since(front) >= hour {
+                    queue.pop_front();
+                } else {
+                    break;
+                }
+            }
+            queue.push_back(now);
+        }
+    }
+
     async fn wait_turn_pacing(&self, account_id: &str) {
         let min_ms = min_turn_interval_ms();
-        if min_ms == 0 {
+        let jitter_ms = max_turn_jitter_ms();
+        if min_ms == 0 && jitter_ms == 0 {
             return;
         }
-        let target_gap = Duration::from_millis(min_ms + random_jitter_ms(350));
+        let target_gap = Duration::from_millis(min_ms + random_jitter_ms(jitter_ms));
         let wait_for = self
             .last_turn_end
             .lock()
@@ -1487,7 +1581,19 @@ impl AgyCliManager {
             status: 503,
             message: "账号并发信号量已关闭".into(),
         })?;
+        if let Err(wait) = self.check_rate_guard(&account.account_id) {
+            return Err(AgyExecError {
+                status: 429,
+                message: format!(
+                    "原生 agy 账号已触发低风控频率护栏（每分钟≤{}次 / 每小时≤{}次），请 {}s 后重试",
+                    max_rpm_per_account(),
+                    max_rph_per_account(),
+                    wait.as_secs().max(1)
+                ),
+            });
+        }
         self.wait_turn_pacing(&account.account_id).await;
+        self.record_turn_hit(&account.account_id);
 
         let proxy = account.proxy.as_deref().or(default_proxy);
         let client = self.acquire_acp(&account.home, proxy).await?;
@@ -1838,6 +1944,27 @@ fn min_turn_interval_ms() -> u64 {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(DEFAULT_MIN_TURN_INTERVAL_MS)
+}
+
+fn max_turn_jitter_ms() -> u64 {
+    std::env::var("AGY_MAX_TURN_JITTER_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MAX_TURN_JITTER_MS)
+}
+
+fn max_rpm_per_account() -> usize {
+    std::env::var("AGY_MAX_RPM_PER_ACCOUNT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_RPM_PER_ACCOUNT)
+}
+
+fn max_rph_per_account() -> usize {
+    std::env::var("AGY_MAX_RPH_PER_ACCOUNT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_RPH_PER_ACCOUNT)
 }
 
 fn random_jitter_ms(max_ms: u64) -> u64 {
@@ -3251,5 +3378,12 @@ mod tests {
         assert!((590..=605).contains(&second_wait));
         mgr.mark_success("acct-1");
         assert!(!mgr.cooldowns.lock().unwrap().contains_key("acct-1"));
+
+        for _ in 0..DEFAULT_MAX_RPM_PER_ACCOUNT {
+            assert!(mgr.check_rate_guard("acct-rate").is_ok());
+            mgr.record_turn_hit("acct-rate");
+        }
+        let wait = mgr.check_rate_guard("acct-rate").unwrap_err();
+        assert!((1..=60).contains(&wait.as_secs()));
     }
 }
