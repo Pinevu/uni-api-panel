@@ -1408,8 +1408,58 @@ html[data-theme="dark"] .btn-dark {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
+.ch-top-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 56%;
+}
+.ch-collapse-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, background 0.15s ease, color 0.15s ease;
+}
+.ch-top:hover .ch-collapse-btn { background: var(--bg-subtle-hover); color: var(--text-primary); }
+.ch-card.collapsed .ch-collapse-btn svg { transform: rotate(-90deg); }
+.ch-card-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ch-card.collapsed .ch-card-detail { display: none; }
+.ch-card.collapsed { gap: 8px; padding: 13px 16px; }
+.ch-quota-mini {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ch-quota-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  font-variant-numeric: tabular-nums;
+}
+.ch-quota-pill.high { background: var(--success-light); color: var(--success); }
+.ch-quota-pill.medium { background: var(--warning-light, rgba(245, 158, 11, 0.14)); color: var(--warning, #d97706); }
+.ch-quota-pill.low { background: var(--danger-light); color: var(--danger); }
+.ch-quota-pill.muted { background: var(--bg-subtle); color: var(--text-muted); }
 
 .ch-name-line {
   display: flex;
@@ -1439,11 +1489,12 @@ html[data-theme="dark"] .btn-dark {
   background: var(--bg-subtle);
   padding: 2px 8px;
   border-radius: var(--radius-full);
-  max-width: 48%;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .ch-foot {
@@ -1988,14 +2039,24 @@ textarea.modal-input {
 .oauth-hint { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin-bottom: 6px; }
 .oauth-footer {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
-.oauth-status { font-size: 12px; color: var(--text-secondary); flex: 1; min-width: 180px; }
+.oauth-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.oauth-footer-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.oauth-status { font-size: 12px; color: var(--text-secondary); width: 100%; min-width: 0; }
 .oauth-status.ok { color: var(--success); }
 .oauth-dot {
   display: inline-block;
@@ -2008,17 +2069,58 @@ textarea.modal-input {
 .oauth-status.ok .oauth-dot { background: var(--success-dot); }
 .oauth-account {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  min-width: 0;
+  width: 100%;
+}
+.oauth-account:last-child { margin-bottom: 0; }
+.oauth-account-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 7px 10px;
-  margin-bottom: 6px;
+  min-width: 0;
 }
-.oauth-account-mail { display: block; font-size: 12px; font-weight: 600; color: var(--text-primary); }
-.oauth-account-project { display: block; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+.oauth-account-mail {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.oauth-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.oauth-account-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.oauth-account-project {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
 
 /* Option Row & Native-Style Toggle Switch */
 .opt-row {
@@ -2939,8 +3041,11 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
             </div>
           </div>
           <div class="oauth-footer">
+            <div class="oauth-footer-bar">
+              <span class="oauth-footer-label">已绑定账号</span>
+              <button class="mini-btn" type="button" onclick="importAntigravityRefreshToken()">导入 refresh_token</button>
+            </div>
             <div class="oauth-status" id="chOauthStatus"></div>
-            <button class="mini-btn" type="button" onclick="importAntigravityRefreshToken()">导入 refresh_token</button>
           </div>
         </div>
       </div>
@@ -2988,8 +3093,11 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
             </div>
           </div>
           <div class="oauth-footer">
+            <div class="oauth-footer-bar">
+              <span class="oauth-footer-label">已绑定账号</span>
+              <button class="mini-btn" type="button" onclick="scanExistingAgyCliAccounts()">导入已登录账号</button>
+            </div>
             <div class="oauth-status" id="chAgyCliStatus"></div>
-            <button class="mini-btn" type="button" onclick="scanExistingAgyCliAccounts()">导入已登录账号</button>
           </div>
         </div>
       </div>
@@ -3034,8 +3142,11 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
             </div>
           </div>
           <div class="oauth-footer">
+            <div class="oauth-footer-bar">
+              <span class="oauth-footer-label">认证状态</span>
+              <button class="mini-btn" type="button" onclick="importCodexRefreshToken()">导入 refresh_token</button>
+            </div>
             <div class="oauth-status" id="chCodexOauthStatus"></div>
-            <button class="mini-btn" type="button" onclick="importCodexRefreshToken()">导入 refresh_token</button>
           </div>
         </div>
       </div>
@@ -3332,6 +3443,7 @@ let chAgyCliFailed = false;
 let chAgyCliRuntime = null;
 const QUOTA_CACHE = {};
 const PROBE_CACHE = {};
+const CHANNEL_CARD_OPEN = {};
 
 let keyAllModels = [];
 let keySelectedSet = new Set();
@@ -4811,6 +4923,52 @@ async function loadChannels() {
   }
 }
 
+function isChannelCardExpanded(p, searchQuery) {
+  if (searchQuery) return true;
+  const name = p?.provider || '';
+  if (Object.prototype.hasOwnProperty.call(CHANNEL_CARD_OPEN, name)) {
+    return Boolean(CHANNEL_CARD_OPEN[name]);
+  }
+  const cat = getProviderCategory(p);
+  if (cat === 'agy_cli' || cat === 'antigravity') {
+    return QUOTA_CACHE[name]?.status === 'error';
+  }
+  return true;
+}
+
+function buildQuotaMiniMarkup(providerName) {
+  const st = QUOTA_CACHE[providerName];
+  if (!st || st.status === 'idle') return '';
+  if (st.status === 'loading') return '<span class="ch-quota-pill muted">查额中…</span>';
+  if (st.status === 'error') {
+    const needVerify = Boolean(extractGoogleVerifyUrl(st.message));
+    return `<span class="ch-quota-pill ${needVerify ? 'medium' : 'low'}">${needVerify ? '需验证' : '查额异常'}</span>`;
+  }
+  const groups = st.accounts
+    ? (st.accounts.find(a => a.ok && a.groups?.length)?.groups || [])
+    : (st.data?.groups || []);
+  if (!groups.length) return '';
+  const pills = groups.map(g => {
+    const w = g.five_hour || g.weekly;
+    if (!w || w.remaining == null) return '';
+    const shortName = g.key === 'claude' ? 'Claude' : 'Gemini';
+    if (w.disabled) return `<span class="ch-quota-pill muted">${shortName} 限额</span>`;
+    const v = Math.max(0, Math.min(1, Number(w.remaining)));
+    const pct = Math.round(v * 100);
+    return `<span class="ch-quota-pill ${quotaBarClass(v)}">${shortName} ${pct}%</span>`;
+  }).filter(Boolean);
+  return pills.join('');
+}
+
+function toggleAllChannelCards() {
+  const providers = configData?.providers || [];
+  const list = providers.filter(p => getProviderCategory(p) === currentChannelCat);
+  if (!list.length) return;
+  const anyCollapsed = list.some(p => !isChannelCardExpanded(p, ''));
+  list.forEach(p => { CHANNEL_CARD_OPEN[p.provider] = anyCollapsed; });
+  renderChannelsView();
+}
+
 function renderSingleChannelCard(p, i, searchQuery) {
   const cat = getProviderCategory(p);
   const isAntigravity = cat === 'antigravity';
@@ -4823,8 +4981,10 @@ function renderSingleChannelCard(p, i, searchQuery) {
   const cacheRetention = p.preferences?.prompt_cache_retention || '24h';
   const agCount = channelAccounts(p).length;
   const agyCliCount = agyCliAccounts(p).length;
+  const hasAnyProxy = Boolean(p.preferences?.proxy) || agyCliAccounts(p).some(a => a.proxy) || channelAccounts(p).some(a => a.proxy);
   const probe = PROBE_CACHE[p.provider];
   const autoOpen = Boolean(searchQuery);
+  const expanded = isChannelCardExpanded(p, searchQuery);
 
   let probeHtml = '';
   if (probe?.loading) {
@@ -4850,34 +5010,42 @@ function renderSingleChannelCard(p, i, searchQuery) {
           ? `<span class="ch-url-hint" title="${esc(p.base_url)}">${esc(safeHostHint(p.base_url))}</span>`
           : '';
 
-  return `<div class="ch-card" data-provider-idx="${i}">
-    <div class="ch-top">
+  return `<div class="ch-card ${expanded ? '' : 'collapsed'}" id="ch-card-${i}" data-provider-idx="${i}">
+    <div class="ch-top" data-action="ch-card-toggle" data-provider="${esc(p.provider || '')}" data-idx="${i}" title="点击展开或收起渠道详情">
       <div class="ch-name-line">
         <span class="status-dot"></span>
         <span class="ch-name" title="${esc(p.provider || '')}">${esc(p.provider || 'Provider ' + (i + 1))}</span>
       </div>
-      ${hostOrType}
+      <div class="ch-top-right">
+        ${hostOrType}
+        <span class="ch-collapse-btn" aria-label="${expanded ? '收起' : '展开'}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </span>
+      </div>
     </div>
     <div class="ch-meta-pills">
       ${models.length ? `<span class="badge badge-purple">${models.length} 模型</span>` : '<span class="badge badge-blue">自动发现模型</span>'}
       ${cacheEnabled ? `<span class="badge badge-green">缓存 · ${esc(cacheRetention)}</span>` : ''}
-      ${p.preferences?.proxy ? `<span class="badge badge-amber" title="${esc(p.preferences.proxy)}">代理</span>` : ''}
+      ${hasAnyProxy ? `<span class="badge badge-amber" title="${esc(p.preferences?.proxy || '账号独立代理')}">代理</span>` : ''}
+      ${(isAntigravity || isAgyCli) ? `<span class="ch-quota-mini" id="ch-quota-mini-${i}">${buildQuotaMiniMarkup(p.provider || '')}</span>` : ''}
     </div>
-    ${probeHtml}
-    ${(isAntigravity || isAgyCli) ? `<div class="quota-box" id="quota-box-${i}" data-provider="${esc(p.provider || '')}"></div>` : ''}
-    <div class="ch-body ${autoOpen ? 'open' : ''}" id="ch-body-${i}">
-      ${models.length
-        ? `<div class="tags">${models.map(m => renderModelTag(m, searchQuery)).join('')}</div>`
-        : '<div style="font-size:12px;color:var(--text-muted)">未固定模型，网关运行时自动拉取上游最新模型；点击「编辑」可手动拉取并筛选</div>'}
-    </div>
-    <div class="ch-foot">
-      <button class="mini-btn" type="button" data-action="ch-expand" data-idx="${i}" data-count="${models.length}">${autoOpen ? '收起模型 ▴' : `模型 (${models.length}) ▾`}</button>
-      <div class="ch-actions">
-        <button class="mini-btn" type="button" data-action="ch-test" data-provider="${esc(p.provider || '')}" title="探测上游连通性与耗时">测活</button>
-        <button class="btn btn-outline btn-xs" type="button" data-action="ch-edit" data-idx="${i}">编辑</button>
-        <button class="btn btn-danger btn-xs" type="button" data-action="ch-delete" data-idx="${i}" aria-label="删除渠道" title="删除渠道">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        </button>
+    <div class="ch-card-detail">
+      ${probeHtml}
+      ${(isAntigravity || isAgyCli) ? `<div class="quota-box" id="quota-box-${i}" data-provider="${esc(p.provider || '')}"></div>` : ''}
+      <div class="ch-body ${autoOpen ? 'open' : ''}" id="ch-body-${i}">
+        ${models.length
+          ? `<div class="tags">${models.map(m => renderModelTag(m, searchQuery)).join('')}</div>`
+          : '<div style="font-size:12px;color:var(--text-muted)">未固定模型，网关运行时自动拉取上游最新模型；点击「编辑」可手动拉取并筛选</div>'}
+      </div>
+      <div class="ch-foot">
+        <button class="mini-btn" type="button" data-action="ch-expand" data-idx="${i}" data-count="${models.length}">${autoOpen ? '收起模型 ▴' : `模型 (${models.length}) ▾`}</button>
+        <div class="ch-actions">
+          <button class="mini-btn" type="button" data-action="ch-test" data-provider="${esc(p.provider || '')}" title="探测上游连通性与耗时">测活</button>
+          <button class="btn btn-outline btn-xs" type="button" data-action="ch-edit" data-idx="${i}">编辑</button>
+          <button class="btn btn-danger btn-xs" type="button" data-action="ch-delete" data-idx="${i}" aria-label="删除渠道" title="删除渠道">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+        </div>
       </div>
     </div>
   </div>`;
@@ -4925,11 +5093,13 @@ function renderChannelsView() {
   if (!validCats.some(c => c.key === currentChannelCat)) currentChannelCat = validCats[0].key;
 
   const list = grouped[currentChannelCat] || [];
+  const anyCollapsed = list.some(({ p }) => !isChannelCardExpanded(p, ''));
   $('#channelsContent').innerHTML = `
     <div class="ch-cat-nav">
       ${validCats.map(cat => `<button type="button" class="ch-cat-tab ${cat.key === currentChannelCat ? 'active' : ''}" onclick="currentChannelCat='${cat.key}';renderChannelsView()">
         ${cat.icon}<span>${esc(cat.name)}</span><span class="ch-cat-count">${grouped[cat.key].length}</span>
       </button>`).join('')}
+      ${list.length > 0 ? `<button type="button" class="mini-btn" style="margin-left:auto;flex-shrink:0" onclick="toggleAllChannelCards()">${anyCollapsed ? '全部展开 ▾' : '全部收起 ▴'}</button>` : ''}
     </div>
     <div class="cards-grid-2">${list.map(({ p, i }) => renderSingleChannelCard(p, i, '')).join('')}</div>`;
   list.forEach(({ p, i }) => {
@@ -5026,8 +5196,9 @@ function renderQuotaWindowRow(label, win) {
   const reset = quotaCountdown(win.reset_time);
   const statusText = pct <= 0 ? '已耗尽 (0%)' : `${pct}%`;
   const barW = pct <= 0 ? 0 : Math.max(3, pct);
+  const resetText = reset ? (reset === '可刷新' ? ' · 可刷新' : ` · ${reset}后刷新`) : '';
   return `<div class="quota-window">
-    <div class="quota-window-head"><span>${esc(label)}</span><span class="quota-window-value ${cls}">${statusText}${reset ? ` · ${reset}后刷新` : ''}</span></div>
+    <div class="quota-window-head"><span>${esc(label)}</span><span class="quota-window-value ${cls}">${statusText}${resetText}</span></div>
     <div class="quota-bar"><span class="quota-bar-fill ${cls}" style="width:${barW}%"></span></div>
   </div>`;
 }
@@ -5078,9 +5249,15 @@ function renderQuotaErrorMarkup(msg, idx, compact) {
 }
 
 function renderQuotaForChannel(idx, providerName) {
+  const mini = $('#ch-quota-mini-' + idx);
+  if (mini) mini.innerHTML = buildQuotaMiniMarkup(providerName);
   const box = $('#quota-box-' + idx);
   if (!box) return;
   const st = QUOTA_CACHE[providerName];
+  if (st?.status === 'error' && !Object.prototype.hasOwnProperty.call(CHANNEL_CARD_OPEN, providerName)) {
+    const card = $('#ch-card-' + idx);
+    if (card) card.classList.remove('collapsed');
+  }
   if (!st || st.status === 'idle') {
     box.innerHTML = `<button class="mini-btn" type="button" data-action="quota-load" data-idx="${idx}">查看 Antigravity 上游额度</button>`;
     return;
@@ -5507,13 +5684,16 @@ function renderAgyCliStatus() {
   if (!el) return;
   el.classList.toggle('ok', chAgyCliAccounts.length > 0);
   const rows = chAgyCliAccounts.map((a, i) => `<div class="oauth-account">
-    <div style="min-width:0;flex:1">
-      <span class="oauth-account-mail">${esc(a.email || a.account_id || '官方 agy 账号')}</span>
-      <span class="oauth-account-project mono">${esc(a.account_id || a.home || '')}${a.proxy ? ` · 代理 ${esc(safeHostHint(a.proxy))}` : ''}</span>
+    <div class="oauth-account-top">
+      <span class="oauth-account-mail" title="${esc(a.email || a.account_id || '')}">${esc(a.email || a.account_id || '官方 agy 账号')}</span>
+      <div class="oauth-account-actions">
+        <button type="button" class="mini-btn" onclick="editAgyCliAccountProxy(${i})" title="为该账号绑定独立住宅/静态代理，降低多账号共 IP 风控">${a.proxy ? '改代理' : '设代理'}</button>
+        <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+      </div>
     </div>
-    <div style="display:flex;gap:4px;flex-shrink:0">
-      <button type="button" class="mini-btn" onclick="editAgyCliAccountProxy(${i})" title="为该账号绑定独立住宅/静态代理，降低多账号共 IP 风控">${a.proxy ? '改代理' : '设代理'}</button>
-      <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+    <div class="oauth-account-meta">
+      <span class="oauth-account-project" title="${esc(a.account_id || a.home || '')}">${esc(a.account_id || a.home || '')}</span>
+      ${a.proxy ? `<span class="badge badge-amber" title="${esc(a.proxy)}">代理 ${esc(safeHostHint(a.proxy))}</span>` : ''}
     </div>
   </div>`).join('');
   el.innerHTML = rows || '<div><span class="oauth-dot"></span>尚未绑定官方 agy 账号</div>';
@@ -5631,8 +5811,15 @@ function renderOauthStatus() {
   if (!el) return;
   el.classList.toggle('ok', chOauthAccounts.length > 0);
   const rows = chOauthAccounts.map((a, i) => `<div class="oauth-account">
-    <div><span class="oauth-account-mail">${esc(a.email || 'Google 账号')}</span><span class="oauth-account-project">${esc(a.project_id || '自动识别项目')}</span></div>
-    <button type="button" class="mini-btn" onclick="chOauthAccounts.splice(${i},1);renderOauthStatus();updateChannelFetchHint()">移除</button>
+    <div class="oauth-account-top">
+      <span class="oauth-account-mail" title="${esc(a.email || 'Google 账号')}">${esc(a.email || 'Google 账号')}</span>
+      <div class="oauth-account-actions">
+        <button type="button" class="mini-btn" onclick="chOauthAccounts.splice(${i},1);renderOauthStatus();updateChannelFetchHint()">移除</button>
+      </div>
+    </div>
+    <div class="oauth-account-meta">
+      <span class="oauth-account-project">${esc(a.project_id || '自动识别项目')}</span>
+    </div>
   </div>`).join('');
   el.innerHTML = `${rows || '<div><span class="oauth-dot"></span>尚未绑定 Google 账号</div>'}
     ${chOauthAwaiting ? '<div style="margin-top:6px;color:var(--primary)">请完成授权后把回调 URL 粘贴到上方第 2 步</div>' : ''}`;
@@ -6739,6 +6926,20 @@ document.addEventListener('click', e => {
 
   if (act === 'mon-rankings') return openChannelRankings(el.dataset.provider);
   if (act === 'log-detail') return openLogDetail(Number(el.dataset.idx));
+  if (act === 'ch-card-toggle') {
+    const prov = el.dataset.provider || '';
+    const card = $('#ch-card-' + el.dataset.idx);
+    if (!card) return;
+    const nowExpanded = card.classList.contains('collapsed');
+    card.classList.toggle('collapsed', !nowExpanded);
+    if (prov) CHANNEL_CARD_OPEN[prov] = nowExpanded;
+    const toggleAllBtn = document.querySelector('.ch-cat-nav .mini-btn');
+    if (toggleAllBtn) {
+      const anyCollapsed = Boolean(document.querySelector('#channelsContent .ch-card.collapsed'));
+      toggleAllBtn.textContent = anyCollapsed ? '全部展开 ▾' : '全部收起 ▴';
+    }
+    return;
+  }
   if (act === 'ch-test') return testChannelHealth(el.dataset.provider, el);
   if (act === 'ch-edit') return openChannelEditor(Number(el.dataset.idx));
   if (act === 'ch-delete') return removeProvider(Number(el.dataset.idx));
