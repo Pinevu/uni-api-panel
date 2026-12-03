@@ -3193,7 +3193,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           <span class="ch-adv-toggle" id="chAdvToggle">展开 ▾</span>
         </div>
         <div class="ch-adv-body" id="chAdvBody" style="display:none">
-          <label class="opt-row" for="chPromptCacheAffinity">
+          <label class="opt-row" id="chPromptCacheRow" for="chPromptCacheAffinity">
             <input id="chPromptCacheAffinity" type="checkbox" onchange="syncPromptCacheControls();updateChannelAdvSummary()">
             <span class="opt-row-text">
               <span class="opt-row-title">Prompt Cache 亲和</span>
@@ -3206,9 +3206,9 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           </label>
 
           <div class="form-group" id="chProxyGroup">
-            <label class="form-label" for="chProxy">代理出口（可选）</label>
+            <label class="form-label" id="chProxyLabel" for="chProxy">代理出口（可选）</label>
             <input class="modal-input mono" id="chProxy" placeholder="socks5://user:pass@host:port 或 http://host:port" oninput="updateChannelAdvSummary()">
-            <div class="form-hint">上游推理、模型拉取与 OAuth 刷新均走此代理；留空直连。</div>
+            <div class="form-hint" id="chProxyHint">上游推理、模型拉取与 OAuth 刷新均走此代理；留空直连。</div>
           </div>
 
           <div class="form-group" id="chHeadersGroup">
@@ -5384,17 +5384,40 @@ function toggleChannelAdvanced(forceOpen) {
 function updateChannelAdvSummary() {
   const el = $('#chAdvSummary');
   if (!el) return;
+  const mode = $('#chAuthMode')?.value || 'apikey';
+  const showCache = mode !== 'agy_cli' && mode !== 'antigravity_oauth';
   const parts = [];
-  if ($('#chPromptCacheAffinity')?.checked) {
-    const ret = $('#chPromptCacheRetention')?.value;
-    parts.push(ret ? `缓存 ${ret}` : '缓存开启');
-  } else {
-    parts.push('缓存关闭');
+  if (showCache) {
+    if ($('#chPromptCacheAffinity')?.checked) {
+      const ret = $('#chPromptCacheRetention')?.value;
+      parts.push(ret ? `缓存 ${ret}` : '缓存开启');
+    } else {
+      parts.push('缓存关闭');
+    }
   }
   if (($('#chProxy')?.value || '').trim()) parts.push('已设代理');
-  const hdrCount = Object.keys(parseCustomHeaders($('#chHeaders')?.value || '')).length;
-  if (hdrCount > 0) parts.push(`${hdrCount} 请求头`);
-  el.textContent = parts.join(' · ');
+  if (mode === 'apikey') {
+    const hdrCount = Object.keys(parseCustomHeaders($('#chHeaders')?.value || '')).length;
+    if (hdrCount > 0) parts.push(`${hdrCount} 请求头`);
+  }
+  el.textContent = parts.length ? parts.join(' · ') : '未配置代理';
+}
+
+function updateProxyFieldLabels() {
+  const mode = $('#chAuthMode')?.value || 'apikey';
+  const lbl = $('#chProxyLabel');
+  const hint = $('#chProxyHint');
+  if (!lbl || !hint) return;
+  if (mode === 'agy_cli') {
+    const multi = chAgyCliAccounts.length > 1;
+    lbl.textContent = multi ? '默认代理出口（可选）' : '代理出口（可选）';
+    hint.textContent = multi
+      ? '登录及未单独设代理的账号走此代理；多账号可在上方为每个账号设置独立代理。'
+      : '官方 agy 登录、查额、拉取模型与推理均走此代理；留空直连。';
+  } else {
+    lbl.textContent = '代理出口（可选）';
+    hint.textContent = '上游推理、模型拉取与 OAuth 刷新均走此代理；留空直连。';
+  }
 }
 
 function openChannelEditor(i, presetType) {
@@ -5522,10 +5545,12 @@ function syncAuthModeUI() {
   $('#chApiKeyGroup').style.display = isOauth ? 'none' : '';
   $('#chUrlGroup').style.display = isOauth ? 'none' : '';
   $('#chHeadersGroup').style.display = isOauth ? 'none' : '';
+  if ($('#chPromptCacheRow')) $('#chPromptCacheRow').style.display = (isAgyCli || isAg) ? 'none' : '';
   $('#chAgyCliPanel').style.display = isAgyCli ? '' : 'none';
   $('#chOauthPanel').style.display = isAg ? '' : 'none';
   $('#chCodexOauthPanel').style.display = isCx ? '' : 'none';
   $('#chFetchBtn').style.display = '';
+  updateProxyFieldLabels();
 
   if (isAgyCli) {
     renderAgyCliStatus();
@@ -5683,20 +5708,25 @@ function renderAgyCliStatus() {
   const el = $('#chAgyCliStatus');
   if (!el) return;
   el.classList.toggle('ok', chAgyCliAccounts.length > 0);
-  const rows = chAgyCliAccounts.map((a, i) => `<div class="oauth-account">
-    <div class="oauth-account-top">
-      <span class="oauth-account-mail" title="${esc(a.email || a.account_id || '')}">${esc(a.email || a.account_id || '官方 agy 账号')}</span>
-      <div class="oauth-account-actions">
-        <button type="button" class="mini-btn" onclick="editAgyCliAccountProxy(${i})" title="为该账号绑定独立住宅/静态代理，降低多账号共 IP 风控">${a.proxy ? '改代理' : '设代理'}</button>
-        <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+  const multi = chAgyCliAccounts.length > 1;
+  const rows = chAgyCliAccounts.map((a, i) => {
+    const showPerAccProxy = multi || Boolean(a.proxy);
+    return `<div class="oauth-account">
+      <div class="oauth-account-top">
+        <span class="oauth-account-mail" title="${esc(a.email || a.account_id || '')}">${esc(a.email || a.account_id || '官方 agy 账号')}</span>
+        <div class="oauth-account-actions">
+          ${showPerAccProxy ? `<button type="button" class="mini-btn" onclick="editAgyCliAccountProxy(${i})" title="覆盖渠道默认代理，为该账号指定独立出口">${a.proxy ? '改代理' : '独立代理'}</button>` : ''}
+          <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+        </div>
       </div>
-    </div>
-    <div class="oauth-account-meta">
-      <span class="oauth-account-project" title="${esc(a.account_id || a.home || '')}">${esc(a.account_id || a.home || '')}</span>
-      ${a.proxy ? `<span class="badge badge-amber" title="${esc(a.proxy)}">代理 ${esc(safeHostHint(a.proxy))}</span>` : ''}
-    </div>
-  </div>`).join('');
+      <div class="oauth-account-meta">
+        <span class="oauth-account-project" title="${esc(a.account_id || a.home || '')}">${esc(a.account_id || a.home || '')}</span>
+        ${a.proxy ? `<span class="badge badge-amber" title="${esc(a.proxy)}">独立代理 ${esc(safeHostHint(a.proxy))}</span>` : ''}
+      </div>
+    </div>`;
+  }).join('');
   el.innerHTML = rows || '<div><span class="oauth-dot"></span>尚未绑定官方 agy 账号</div>';
+  updateProxyFieldLabels();
 }
 
 async function editAgyCliAccountProxy(idx) {
