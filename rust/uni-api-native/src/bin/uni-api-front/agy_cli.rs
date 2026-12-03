@@ -17,7 +17,7 @@ const DEFAULT_MAX_RESIDENTS: usize = 2;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 const LOGIN_START_TIMEOUT: Duration = Duration::from_secs(45);
 const LOGIN_SUBMIT_TIMEOUT: Duration = Duration::from_secs(45);
-const LOGIN_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
+const LOGIN_SESSION_TTL: Duration = Duration::from_secs(5 * 60);
 const STDERR_TAIL_LIMIT: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -640,6 +640,7 @@ pub struct AgyCliManager {
     residents: Arc<Mutex<HashMap<String, Arc<AcpClient>>>>,
     cooldowns: Arc<StdMutex<HashMap<String, Instant>>>,
     login_sessions: Arc<StdMutex<HashMap<String, Arc<LoginSession>>>>,
+    cached_version: Arc<StdMutex<Option<(PathBuf, String)>>>,
     reaper_started: Arc<AtomicBool>,
 }
 
@@ -655,6 +656,7 @@ impl AgyCliManager {
             residents: Arc::new(Mutex::new(HashMap::new())),
             cooldowns: Arc::new(StdMutex::new(HashMap::new())),
             login_sessions: Arc::new(StdMutex::new(HashMap::new())),
+            cached_version: Arc::new(StdMutex::new(None)),
             reaper_started: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -726,7 +728,24 @@ impl AgyCliManager {
     pub async fn status(&self) -> Value {
         let bin = resolve_binary_path();
         let version = match bin.as_deref() {
-            Some(path) => detect_agy_version(path).await,
+            Some(path) => {
+                let cached = self.cached_version.lock().ok().and_then(|g| {
+                    g.as_ref()
+                        .filter(|(p, _)| p.as_path() == path)
+                        .map(|(_, v)| v.clone())
+                });
+                if let Some(v) = cached {
+                    Some(v)
+                } else {
+                    let detected = detect_agy_version(path).await;
+                    if let Some(ref v) = detected {
+                        if let Ok(mut g) = self.cached_version.lock() {
+                            *g = Some((path.to_path_buf(), v.clone()));
+                        }
+                    }
+                    detected
+                }
+            }
             None => None,
         };
         let accounts = list_discovered_accounts();
@@ -755,6 +774,17 @@ impl AgyCliManager {
         }
         #[cfg(unix)]
         {
+            // Evict any prior unsubmitted login PTY so regenerating links never stacks ~270MB processes.
+            let stale: Vec<Arc<LoginSession>> = self
+                .login_sessions
+                .lock()
+                .ok()
+                .map(|mut map| map.drain().map(|(_, s)| s).collect())
+                .unwrap_or_default();
+            for old in stale {
+                old.cleanup(true);
+            }
+
             let binary = resolve_binary_path().ok_or_else(|| {
                 "服务器未安装官方 agy CLI，请先安装并挂载到容器 /usr/local/bin/agy".to_owned()
             })?;

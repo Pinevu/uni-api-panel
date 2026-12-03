@@ -2789,7 +2789,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           </span>
           <span>
             <span class="ch-type-name">Antigravity CLI（原生 agy）</span>
-            <span class="ch-type-desc">官方 agy CLI 常驻进程直连，原生指纹 · 零 Token 提取</span>
+            <span class="ch-type-desc">官方 agy 常驻直连，原生指纹 · 零 Token 提取</span>
           </span>
           <span class="ch-type-arrow">›</span>
         </button>
@@ -2916,7 +2916,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
             <div class="oauth-step-body">
               <div class="oauth-step-title">生成官方 agy 登录链接</div>
               <div class="oauth-url-row">
-                <span class="oauth-url mono" id="chAgyCliUrlText" onclick="retryOauthUrlIfFailed('agy_cli')">点击下方「生成登录链接」启动官方登录</span>
+                <span class="oauth-url mono" id="chAgyCliUrlText" onclick="retryOauthUrlIfFailed('agy_cli')">点击下方生成官方登录链接</span>
                 <button class="icon-btn-sm" type="button" onclick="copyAgyCliUrl()" aria-label="复制登录链接" title="复制登录链接">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
@@ -2931,7 +2931,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
             <span class="oauth-step-index">2</span>
             <div class="oauth-step-body">
               <div class="oauth-step-title">粘贴回调 URL 或授权码</div>
-              <div class="oauth-hint">在浏览器完成 Google 官方登录后，将回调页面完整 URL（或页面显示的授权码）粘贴于此，由官方 <span class="mono">agy</span> 完成签入。</div>
+              <div class="oauth-hint">在浏览器完成 Google 登录后，将跳转页（<span class="mono">antigravity.google/oauth-callback</span>）的授权码或完整 URL 粘贴于此。</div>
               <div style="display:flex;gap:8px">
                 <input class="modal-input mono" id="chAgyCliCallback" placeholder="粘贴回调 URL 或授权码…" style="flex:1">
                 <button class="btn btn-primary btn-sm" id="chAgyCliSubmitBtn" type="button" onclick="submitAgyCliCode()">提交</button>
@@ -5273,7 +5273,7 @@ function syncAuthModeUI() {
 
   if (isAgyCli) {
     renderAgyCliStatus();
-    applyAgyCliUrl(chAgyCliState.auth_url, chAgyCliAccounts.length ? '点击「生成登录链接」可继续添加原生 agy 账号' : '点击下方「生成登录链接」启动官方 agy 登录');
+    applyAgyCliUrl(chAgyCliState.auth_url, chAgyCliAccounts.length ? '点击「生成登录链接」可继续添加账号' : '点击下方生成官方登录链接');
     refreshAgyCliRuntime();
   } else if (isAg) {
     renderOauthStatus();
@@ -5373,7 +5373,7 @@ function applyAgyCliUrl(url, placeholder) {
   if (link) link.setAttribute('href', chAgyCliState.auth_url || '#');
   if (txt) {
     txt.classList.remove('retryable');
-    txt.textContent = chAgyCliState.auth_url ? shortUrl(chAgyCliState.auth_url) : (placeholder || '点击下方「生成登录链接」启动官方 agy 登录');
+    txt.textContent = chAgyCliState.auth_url ? shortUrl(chAgyCliState.auth_url) : (placeholder || '点击下方生成官方登录链接');
     txt.title = chAgyCliState.auth_url;
   }
   if (btn) btn.textContent = chAgyCliState.auth_url ? '重新生成链接' : '生成登录链接';
