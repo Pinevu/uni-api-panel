@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -21,7 +21,20 @@ https://www.googleapis.com/auth/userinfo.email \
 https://www.googleapis.com/auth/userinfo.profile \
 https://www.googleapis.com/auth/cclog \
 https://www.googleapis.com/auth/experimentsandconfigs";
-pub const USER_AGENT: &str = "antigravity/hub/2.13.0 darwin/arm64";
+pub const USER_AGENT: &str = "antigravity/hub/3.0.0 darwin/arm64";
+
+pub fn user_agent() -> &'static str {
+    static RESOLVED: OnceLock<String> = OnceLock::new();
+    RESOLVED
+        .get_or_init(|| {
+            std::env::var("ANTIGRAVITY_USER_AGENT")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| USER_AGENT.to_owned())
+        })
+        .as_str()
+}
 /// Refresh this long before the upstream expiry so a request never starts
 /// with a token that is about to lapse.
 const TOKEN_SAFETY_WINDOW_SECS: u64 = 300;
@@ -215,7 +228,7 @@ impl AntigravityOAuth {
             .header("authorization", format!("Bearer {access_token}"))
             .header("content-type", "application/json")
             .header("accept", "*/*")
-            .header("user-agent", USER_AGENT)
+            .header("user-agent", user_agent())
             .timeout(Duration::from_secs(20))
             .body(r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#)
             .send()
@@ -355,7 +368,7 @@ async fn request_token(
         .post(TOKEN_ENDPOINT)
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
-        .header("user-agent", USER_AGENT)
+        .header("user-agent", user_agent())
         .timeout(Duration::from_secs(30))
         .body(body)
         .send()
@@ -482,7 +495,7 @@ impl AntigravityOAuth {
                 .post(url)
                 .header("authorization", format!("Bearer {access}"))
                 .header("content-type", "application/json")
-                .header("user-agent", USER_AGENT)
+                .header("user-agent", user_agent())
                 .timeout(Duration::from_secs(20))
                 .body(body.clone())
                 .send()
@@ -517,10 +530,17 @@ impl AntigravityOAuth {
         // Fallback: collect real model IDs from daily/prod retrieveUserQuota buckets.
         let per_model = fetch_per_model_quotas(&client, &access, project).await;
         if !per_model.models.is_empty() {
-            let mut models: Vec<String> = per_model.models.into_iter().map(|(m, _)| m).collect();
+            let mut models: Vec<String> = per_model
+                .models
+                .into_iter()
+                .map(|(m, _)| m)
+                .filter(|m| is_public_antigravity_model(m, None))
+                .collect();
             models.sort();
             models.dedup();
-            return Ok(models);
+            if !models.is_empty() {
+                return Ok(models);
+            }
         }
         Err(last_error)
     }
@@ -601,7 +621,7 @@ async fn fetch_quota_summary(
             .post(url)
             .header("authorization", format!("Bearer {access}"))
             .header("content-type", "application/json")
-            .header("user-agent", USER_AGENT)
+            .header("user-agent", user_agent())
             .timeout(Duration::from_secs(25))
             .body(body.clone())
             .send()
@@ -715,7 +735,7 @@ async fn fetch_legacy_groups(
             .post(url)
             .header("authorization", format!("Bearer {access}"))
             .header("content-type", "application/json")
-            .header("user-agent", USER_AGENT)
+            .header("user-agent", user_agent())
             .timeout(Duration::from_secs(25))
             .body(body.clone())
             .send()
@@ -817,17 +837,96 @@ fn is_public_antigravity_model(id: &str, meta: Option<&Value>) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("tab_") || lower.starts_with("chat_") {
+    if lower.starts_with("tab_")
+        || lower.starts_with("chat_")
+        || lower.contains("-tiered")
+        || lower.ends_with("-sonar")
+    {
         return false;
     }
     true
 }
 
 fn parse_available_models(payload: &Value) -> Vec<String> {
+    let models_map = payload.get("models").and_then(Value::as_object);
+
+    // 1. Prefer Google's official UI roster (`agentModelSorts`), which lists only
+    //    selectable agent/chat models in flagship-first priority order and skips
+    //    legacy aliases (e.g. gemini-2.5-* -> 3.5-flash-lite), checkpointers,
+    //    sonar monitors, tiered duplicates, and autocomplete entries.
+    let mut ordered = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(sorts) = payload.get("agentModelSorts").and_then(Value::as_array) {
+        for sort in sorts {
+            let Some(groups) = sort.get("groups").and_then(Value::as_array) else {
+                continue;
+            };
+            for group in groups {
+                let Some(ids) = group.get("modelIds").and_then(Value::as_array) else {
+                    continue;
+                };
+                for raw_id in ids {
+                    let Some(id) = raw_id.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let meta = models_map.and_then(|map| map.get(id));
+                    if models_map.is_some() && meta.is_none() {
+                        continue;
+                    }
+                    if is_public_antigravity_model(id, meta) && seen.insert(id.to_owned()) {
+                        ordered.push(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if !ordered.is_empty() {
+        return ordered;
+    }
+
+    // 2. Secondary structured roster: `groupedModels`.
+    if let Some(grouped) = payload.get("groupedModels").and_then(Value::as_object) {
+        for (family, info) in grouped {
+            let Some(levels) = info
+                .get("supportedThinkingLevels")
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for level in levels {
+                let Some(suffix) = level
+                    .get("thinkingSuffix")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let id = format!("{family}-{suffix}");
+                let meta = models_map.and_then(|map| map.get(&id));
+                if models_map.is_some() && meta.is_none() {
+                    continue;
+                }
+                if is_public_antigravity_model(&id, meta) && seen.insert(id.clone()) {
+                    ordered.push(id);
+                }
+            }
+        }
+    }
+    if !ordered.is_empty() {
+        return ordered;
+    }
+
+    // 3. Fallback when structured rosters are absent: scan `models`, requiring
+    //    a non-empty `displayName` on map entries to exclude internal models.
     let mut list = Vec::new();
-    if let Some(map) = payload.get("models").and_then(Value::as_object) {
+    if let Some(map) = models_map {
         for (id, meta) in map {
-            if is_public_antigravity_model(id, Some(meta)) {
+            let has_display = meta
+                .get("displayName")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_display && is_public_antigravity_model(id, Some(meta)) {
                 list.push(id.trim().to_owned());
             }
         }
@@ -881,7 +980,7 @@ async fn fetch_per_model_quotas(
             .post(url)
             .header("authorization", format!("Bearer {access}"))
             .header("content-type", "application/json")
-            .header("user-agent", USER_AGENT)
+            .header("user-agent", user_agent())
             .timeout(Duration::from_secs(20))
             .body(body.clone())
             .send()
@@ -1034,7 +1133,7 @@ async fn fetch_plan(client: &reqwest::Client, access: &str) -> (String, String) 
         .post(LOAD_CODE_ASSIST_URL)
         .header("authorization", format!("Bearer {access}"))
         .header("content-type", "application/json")
-        .header("user-agent", USER_AGENT)
+        .header("user-agent", user_agent())
         .timeout(Duration::from_secs(20))
         .body(r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#)
         .send()
@@ -1159,26 +1258,56 @@ mod tests {
     }
 
     #[test]
-    fn parse_available_models_filters_internal_and_tab_entries() {
-        let payload = serde_json::json!({
+    fn parse_available_models_prefers_agent_sorts_and_filters_internal_entries() {
+        let sorted_payload = serde_json::json!({
+            "agentModelSorts": [
+                {
+                    "displayName": "Recommended",
+                    "groups": [
+                        {
+                            "modelIds": [
+                                "gemini-4-neon-high",
+                                "gemini-4-carbon-high",
+                                "claude-opus-5-5-high"
+                            ]
+                        }
+                    ]
+                }
+            ],
             "models": {
-                "claude-opus-5-5-high": {"recommended": true},
+                "gemini-4-neon-high": {"displayName": "Gemini 4 Neon (High)", "recommended": true},
+                "gemini-4-carbon-high": {"displayName": "Gemini 4 Carbon (High)", "recommended": true},
+                "claude-opus-5-5-high": {"displayName": "Claude Opus 5.5 (High)", "recommended": true},
+                "gemini-2.5-flash": {"displayName": "Gemini 3.5 Flash Lite", "recommended": true},
                 "gemini-3.8-flash-tiered": {"recommended": true},
-                "gemini-3.1-flash-image": {"displayName": "Gemini 3.1 Flash Image"},
-                "tab_flash_lite_preview": {"apiProvider": "API_PROVIDER_GOOGLE_GEMINI"},
-                "tab_jump_flash_lite_preview": {},
-                "chat_20706": {},
-                "internal-debug-model": {"isInternal": true}
+                "gemini-4-hydrogen-sonar": {"recommended": true},
+                "gemini-4-hydrogen-tiered-high": {"displayName": "Gemini 4 Hydrogen (High)"},
+                "tab_flash_lite_preview": {}
             }
         });
-        let models = parse_available_models(&payload);
         assert_eq!(
-            models,
+            parse_available_models(&sorted_payload),
             vec![
-                "claude-opus-5-5-high",
-                "gemini-3.1-flash-image",
-                "gemini-3.8-flash-tiered"
+                "gemini-4-neon-high",
+                "gemini-4-carbon-high",
+                "claude-opus-5-5-high"
             ]
+        );
+
+        let fallback_payload = serde_json::json!({
+            "models": {
+                "claude-opus-5-5-high": {"displayName": "Claude Opus 5.5 (High)", "recommended": true},
+                "gemini-4-neon-high": {"displayName": "Gemini 4 Neon (High)", "recommended": true},
+                "gemini-3.8-flash-tiered": {"recommended": true},
+                "gemini-4-hydrogen-sonar": {"recommended": true},
+                "tab_flash_lite_preview": {},
+                "chat_20706": {},
+                "internal-debug-model": {"displayName": "Debug", "isInternal": true}
+            }
+        });
+        assert_eq!(
+            parse_available_models(&fallback_payload),
+            vec!["claude-opus-5-5-high", "gemini-4-neon-high"]
         );
     }
 }

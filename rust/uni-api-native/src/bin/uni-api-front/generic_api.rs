@@ -2525,10 +2525,9 @@ fn provider_headers(
         );
     }
     if engine == "antigravity" {
-        headers.insert(
-            "user-agent",
-            HeaderValue::from_static(crate::antigravity_oauth::USER_AGENT),
-        );
+        let ua = HeaderValue::from_str(crate::antigravity_oauth::user_agent())
+            .unwrap_or_else(|_| HeaderValue::from_static(crate::antigravity_oauth::USER_AGENT));
+        headers.insert("user-agent", ua);
     }
     if let Ok(value) = HeaderValue::from_str(request_id) {
         headers.insert("x-request-id", value.clone());

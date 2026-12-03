@@ -5380,7 +5380,7 @@ function setCodexAuthSuccess(data) {
 
 /* ===== Model Selection & Aliases (XSS-Safe via data-model) ===== */
 function fillAntigravityModels(silent) {
-  const list = ['claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'];
+  const list = ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high'];
   applyRecommendedModels(list, 'Antigravity', silent);
 }
 
@@ -5586,7 +5586,7 @@ async function fetchProviderModels(silent = false) {
     if (!fetched.length) throw new Error('返回模型列表为空');
     const prevSet = new Set(chAllModels);
     const addedCount = fetched.filter(m => !prevSet.has(m)).length;
-    chAllModels = mode === 'codex_oauth'
+    chAllModels = (mode === 'codex_oauth' || mode === 'antigravity_oauth')
       ? [...new Set([...fetched, ...chAllModels])]
       : [...new Set([...chAllModels, ...fetched])].sort();
     if (!chSelectionInitialized || chSelectedSet.size === 0) {
