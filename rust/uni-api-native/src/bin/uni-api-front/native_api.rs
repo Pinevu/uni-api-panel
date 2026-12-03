@@ -36,6 +36,10 @@ pub fn known_path(path: &str) -> bool {
             | "/v1/add_credits"
             | "/v1/channels/fetch_models"
             | "/v1/channels/test"
+            | "/v1/oauth/agy_cli/status"
+            | "/v1/oauth/agy_cli/start"
+            | "/v1/oauth/agy_cli/submit"
+            | "/v1/oauth/agy_cli/quota"
             | "/v1/oauth/antigravity/start"
             | "/v1/oauth/antigravity/exchange"
             | "/v1/oauth/antigravity/import"
@@ -144,6 +148,16 @@ pub async fn handle(
             Some(api_key_states_response(state, headers).await)
         }
         (&Method::GET, "/v1/api_config") => Some(api_config_response(state, headers).await),
+        (&Method::GET, "/v1/oauth/agy_cli/status") => {
+            if let Err(error_resp) = require_admin(state, headers).await {
+                Some(error_resp)
+            } else {
+                let mut resp = json_response(StatusCode::OK, state.agy_cli.status().await);
+                resp.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static("no-store"));
+                Some(resp)
+            }
+        }
         (&Method::GET, "/openapi.json") => Some(json_response(StatusCode::OK, openapi_document())),
         (&Method::GET, "/favicon.ico") => Some(cached_binary_response(
             "image/png",
@@ -209,6 +223,9 @@ pub fn supports_mutation(method: &Method, path: &str) -> bool {
                 | "/v1/add_credits"
                 | "/v1/channels/fetch_models"
                 | "/v1/channels/test"
+                | "/v1/oauth/agy_cli/start"
+                | "/v1/oauth/agy_cli/submit"
+                | "/v1/oauth/agy_cli/quota"
                 | "/v1/oauth/antigravity/start"
                 | "/v1/oauth/antigravity/exchange"
                 | "/v1/oauth/antigravity/import"
@@ -342,6 +359,101 @@ async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<B
                 Err(resp) => return resp,
             };
             channel_test_response(state, &params).await
+        }
+        "/v1/oauth/agy_cli/start" => {
+            let params = match read_json_object(request, 256 * 1024).await {
+                Ok(params) => params,
+                Err(response) => return response,
+            };
+            let proxy = params
+                .get("proxy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            match state.agy_cli.start_login(proxy).await {
+                Ok(payload) => json_response(StatusCode::OK, payload),
+                Err(error) => json_error(StatusCode::BAD_GATEWAY, &error),
+            }
+        }
+        "/v1/oauth/agy_cli/submit" => {
+            let params = match read_json_object(request, 256 * 1024).await {
+                Ok(params) => params,
+                Err(response) => return response,
+            };
+            let state_val = params
+                .get("state")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let raw_input = params
+                .get("callback_url")
+                .or_else(|| params.get("code"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if state_val.is_empty() || raw_input.is_empty() {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "state 和回调 URL（或授权码）均不能为空",
+                );
+            }
+            match state.agy_cli.submit_login(state_val, raw_input).await {
+                Ok(payload) => json_response(StatusCode::OK, payload),
+                Err(error) => json_error(StatusCode::BAD_GATEWAY, &error),
+            }
+        }
+        "/v1/oauth/agy_cli/quota" => {
+            let params = match read_json_object(request, 1024 * 1024).await {
+                Ok(params) => params,
+                Err(response) => return response,
+            };
+            let proxy = params
+                .get("proxy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            if let Some(list) = params.get("accounts").and_then(Value::as_array) {
+                let accounts = crate::agy_cli::accounts_from_json_array(list);
+                let mut tasks = Vec::new();
+                for acc in accounts.into_iter().take(MAX_BATCH_QUOTA_ACCOUNTS) {
+                    let mgr = state.agy_cli.clone();
+                    let default_proxy = proxy.clone();
+                    tasks.push(async move {
+                        let email = if acc.email.is_empty() {
+                            acc.account_id.clone()
+                        } else {
+                            acc.email.clone()
+                        };
+                        match mgr.fetch_quota(&acc, default_proxy.as_deref()).await {
+                            Ok(report) => {
+                                let mut value = agy_cli_quota_report_json(&report);
+                                value["email"] = json!(email);
+                                value["account_id"] = json!(acc.account_id);
+                                value["ok"] = json!(true);
+                                value
+                            }
+                            Err(error) => json!({
+                                "email": email,
+                                "account_id": acc.account_id,
+                                "ok": false,
+                                "error": error,
+                            }),
+                        }
+                    });
+                }
+                let reports = futures_util::future::join_all(tasks).await;
+                return json_response(StatusCode::OK, json!({ "accounts": reports }));
+            }
+            let single_list = [Value::Object(params.clone())];
+            let accounts = crate::agy_cli::accounts_from_json_array(&single_list);
+            let Some(acc) = accounts.first() else {
+                return json_error(StatusCode::BAD_REQUEST, "account_id or home is required");
+            };
+            match state.agy_cli.fetch_quota(acc, proxy.as_deref()).await {
+                Ok(report) => json_response(StatusCode::OK, agy_cli_quota_report_json(&report)),
+                Err(error) => json_error(StatusCode::BAD_GATEWAY, &error),
+            }
         }
         "/v1/oauth/antigravity/start" => {
             let state_value = crate::antigravity_oauth::random_state();
@@ -625,6 +737,30 @@ async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<B
         }
         _ => json_error(StatusCode::NOT_FOUND, "Not found"),
     }
+}
+
+fn agy_cli_quota_report_json(report: &crate::agy_cli::AgyQuotaReport) -> Value {
+    json!({
+        "plan": report.plan,
+        "tier_id": report.tier_id,
+        "groups": report.groups.iter().map(|group| json!({
+            "key": group.key,
+            "label": group.label,
+            "model_count": group.model_count,
+            "five_hour": group.five_hour.as_ref().map(|window| json!({
+                "remaining": window.remaining,
+                "reset_time": window.reset_time,
+                "disabled": window.disabled,
+                "description": window.description,
+            })),
+            "weekly": group.weekly.as_ref().map(|window| json!({
+                "remaining": window.remaining,
+                "reset_time": window.reset_time,
+                "disabled": window.disabled,
+                "description": window.description,
+            })),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 fn quota_report_json(report: &crate::antigravity_oauth::QuotaReport) -> Value {
@@ -1204,6 +1340,18 @@ fn detect_target_auth_mode(target: &ResolvedProviderTarget) -> &'static str {
         .trim()
         .to_ascii_lowercase();
     let lower_url = target.base_url.trim().to_ascii_lowercase();
+    let has_agy_cli = target
+        .preferences
+        .get("agy_accounts")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    if engine == "agy-cli"
+        || auth_mode == "agy_cli"
+        || lower_url.starts_with("agy://")
+        || has_agy_cli
+    {
+        return "agy_cli";
+    }
     let has_ag_oauth = target
         .preferences
         .get("oauth_accounts")
@@ -1394,6 +1542,9 @@ fn resolve_request_auth_mode(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    if explicit == "agy_cli" {
+        return "agy_cli";
+    }
     if explicit == "antigravity_oauth" {
         return "antigravity_oauth";
     }
@@ -1404,6 +1555,13 @@ fn resolve_request_auth_mode(
         return "apikey";
     }
     if params
+        .get("agy_accounts")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return "agy_cli";
+    }
+    if params
         .get("accounts")
         .and_then(Value::as_array)
         .is_some_and(|arr| !arr.is_empty())
@@ -1412,6 +1570,9 @@ fn resolve_request_auth_mode(
     }
     if let Some(url) = params.get("base_url").and_then(Value::as_str) {
         let lower = url.trim().to_ascii_lowercase();
+        if lower.starts_with("agy://") {
+            return "agy_cli";
+        }
         if lower.contains("cloudcode-pa.googleapis.com") {
             return "antigravity_oauth";
         }
@@ -1502,6 +1663,10 @@ async fn fetch_models_response(
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty())
         || params
+            .get("agy_accounts")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+        || params
             .get("accounts")
             .and_then(Value::as_array)
             .is_some_and(|arr| !arr.is_empty())
@@ -1533,6 +1698,38 @@ async fn fetch_models_response(
         });
 
     match resolve_request_auth_mode(params, saved.as_ref()) {
+        "agy_cli" => {
+            let accounts = params
+                .get("agy_accounts")
+                .or_else(|| params.get("accounts"))
+                .and_then(Value::as_array)
+                .map(|arr| crate::agy_cli::accounts_from_json_array(arr.as_slice()))
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    saved
+                        .as_ref()
+                        .map(|t| crate::agy_cli::accounts_from_preferences(&t.preferences))
+                })
+                .unwrap_or_default();
+            if accounts.is_empty() {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "请先通过官方 agy CLI 完成至少一个账号登录",
+                );
+            }
+            let started = Instant::now();
+            match state.agy_cli.fetch_models(&accounts, proxy).await {
+                Ok(models) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "models": models,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "source": "agy_cli_native",
+                    }),
+                ),
+                Err(msg) => json_error(StatusCode::BAD_GATEWAY, &msg),
+            }
+        }
         "antigravity_oauth" => {
             let candidates = collect_request_antigravity_candidates(params, saved.as_ref());
             if candidates.is_empty() {
@@ -1646,6 +1843,38 @@ async fn channel_test_response(
             .map(str::trim)
             .filter(|s| !s.is_empty());
         match detect_target_auth_mode(&target) {
+            "agy_cli" => {
+                let started = Instant::now();
+                let accounts = crate::agy_cli::accounts_from_preferences(&target.preferences);
+                if accounts.is_empty() {
+                    return json_response(
+                        StatusCode::OK,
+                        json!({"ok": false, "latency_ms": 0, "error": "未配置原生 agy 账号"}),
+                    );
+                }
+                return match state.agy_cli.fetch_models(&accounts, proxy).await {
+                    Ok(models) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": true,
+                            "status": 200,
+                            "latency_ms": started.elapsed().as_millis() as u64,
+                            "model_count": models.len(),
+                            "source": "agy_cli_native",
+                            "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                            "message": "原生 agy CLI 连通正常，已拉取官方可用模型"
+                        }),
+                    ),
+                    Err(err) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": false,
+                            "latency_ms": started.elapsed().as_millis() as u64,
+                            "error": err,
+                        }),
+                    ),
+                };
+            }
             "antigravity_oauth" => {
                 let candidates = collect_antigravity_candidates_from_target(&target);
                 if candidates.is_empty() {
@@ -1753,6 +1982,42 @@ async fn channel_test_response(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     match resolve_request_auth_mode(params, None) {
+        "agy_cli" => {
+            let started = Instant::now();
+            let accounts = params
+                .get("agy_accounts")
+                .or_else(|| params.get("accounts"))
+                .and_then(Value::as_array)
+                .map(|arr| crate::agy_cli::accounts_from_json_array(arr.as_slice()))
+                .unwrap_or_default();
+            if accounts.is_empty() {
+                return json_response(
+                    StatusCode::OK,
+                    json!({"ok": false, "latency_ms": 0, "error": "请先通过官方 agy CLI 完成登录"}),
+                );
+            }
+            return match state.agy_cli.fetch_models(&accounts, proxy).await {
+                Ok(models) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "status": 200,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "model_count": models.len(),
+                        "source": "agy_cli_native",
+                        "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                    }),
+                ),
+                Err(error) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "error": error,
+                    }),
+                ),
+            };
+        }
         "antigravity_oauth" => {
             let candidates = collect_request_antigravity_candidates(params, None);
             if candidates.is_empty() {

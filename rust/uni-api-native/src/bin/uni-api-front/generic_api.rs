@@ -421,45 +421,74 @@ pub async fn handle(state: AppState, request: Request, resource_wait: Duration) 
             state.antigravity_accounts.spawn_probe(accounts.clone());
             antigravity_account = Some(chosen);
         }
-        let mut prepared = match build_attempt(
-            &provider,
-            antigravity_project.as_deref(),
-            &provider_key,
-            &request_model,
-            &original_model,
-            &method,
-            &uri,
-            &path,
-            &headers,
-            &input,
-            &request_id,
-        ) {
-            Ok(attempt) => attempt,
-            Err(error) => {
-                last_status = StatusCode::BAD_REQUEST;
-                last_detail = error;
-                continue;
+        let (attempt_started, attempt_result) = if provider.engine.eq_ignore_ascii_case("agy-cli") {
+            let attempt_started = Instant::now();
+            emit_attempt(
+                &request_id,
+                &trace_id,
+                &api_key_role,
+                attempt_index,
+                &provider,
+                &request_model,
+                &original_model,
+                "agy://local/acp",
+                "started",
+                None,
+            );
+            let res = send_agy_cli_attempt(
+                &state,
+                &provider,
+                &request_model,
+                &original_model,
+                &path,
+                input.payload.as_ref(),
+                &request_id,
+            )
+            .await;
+            (attempt_started, res)
+        } else {
+            let mut prepared = match build_attempt(
+                &provider,
+                antigravity_project.as_deref(),
+                &provider_key,
+                &request_model,
+                &original_model,
+                &method,
+                &uri,
+                &path,
+                &headers,
+                &input,
+                &request_id,
+            ) {
+                Ok(attempt) => attempt,
+                Err(error) => {
+                    last_status = StatusCode::BAD_REQUEST;
+                    last_detail = error;
+                    continue;
+                }
+            };
+            if let Some(account_id) = codex_account_id {
+                if let Ok(value) = HeaderValue::from_str(&account_id) {
+                    prepared.headers.insert("chatgpt-account-id", value);
+                }
             }
+            let attempt_started = Instant::now();
+            emit_attempt(
+                &request_id,
+                &trace_id,
+                &api_key_role,
+                attempt_index,
+                &provider,
+                &request_model,
+                &original_model,
+                &prepared.url,
+                "started",
+                None,
+            );
+            let res = send_attempt(&state, &provider, prepared, &headers, &path).await;
+            (attempt_started, res)
         };
-        if let Some(account_id) = codex_account_id {
-            if let Ok(value) = HeaderValue::from_str(&account_id) {
-                prepared.headers.insert("chatgpt-account-id", value);
-            }
-        }
-        let attempt_started = Instant::now();
-        emit_attempt(
-            &request_id,
-            &trace_id,
-            &api_key_role,
-            attempt_index,
-            &provider,
-            &request_model,
-            &original_model,
-            &prepared.url,
-            "started",
-            None,
-        );
-        match send_attempt(&state, &provider, prepared, &headers, &path).await {
+        match attempt_result {
             Ok(success) => {
                 state.persistence.record_channel(ChannelStat {
                     request_id: request_id.clone(),
@@ -2012,6 +2041,589 @@ struct AttemptFailure {
     detail: String,
     upstream_url: String,
     response: Option<Response<Body>>,
+}
+
+async fn send_agy_cli_attempt(
+    state: &AppState,
+    provider: &Provider,
+    request_model: &str,
+    original_model: &str,
+    path: &str,
+    payload: Option<&Value>,
+    req_id: &str,
+) -> Result<AttemptSuccess, AttemptFailure> {
+    let upstream_url = "agy://local/acp".to_owned();
+    let Some(payload) = payload else {
+        return Err(AttemptFailure {
+            status: StatusCode::BAD_REQUEST,
+            detail: "JSON request body is required".into(),
+            upstream_url,
+            response: None,
+        });
+    };
+    let prepared = match path {
+        "/v1/chat/completions" => crate::agy_cli::prepare_prompt_from_chat(payload),
+        "/v1/messages" => crate::agy_cli::prepare_prompt_from_anthropic(payload),
+        "/v1/responses" => crate::agy_cli::prepare_prompt_from_responses(payload),
+        _ => Err(format!("原生 agy-cli 渠道暂不支持端点 {path}")),
+    }
+    .map_err(|detail| AttemptFailure {
+        status: StatusCode::BAD_REQUEST,
+        detail,
+        upstream_url: upstream_url.clone(),
+        response: None,
+    })?;
+
+    if crate::agy_cli::resolve_binary_path().is_none() {
+        return Err(AttemptFailure {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            detail: "服务器未安装或未挂载官方 agy CLI 二进制 (/usr/local/bin/agy)".into(),
+            upstream_url,
+            response: None,
+        });
+    }
+
+    let accounts = crate::agy_cli::accounts_from_preferences(&provider.preferences);
+    let account = state
+        .agy_cli
+        .pick_account(&accounts)
+        .map_err(|err| AttemptFailure {
+            status: StatusCode::from_u16(err.status).unwrap_or(StatusCode::UNAUTHORIZED),
+            detail: err.message,
+            upstream_url: upstream_url.clone(),
+            response: None,
+        })?;
+    let default_proxy = provider
+        .preferences
+        .get("proxy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let turn_req = crate::agy_cli::AgyTurnRequest {
+        model: original_model.to_owned(),
+        reasoning_effort: prepared.reasoning_effort,
+        prompt_blocks: prepared.blocks,
+        has_tools: prepared.has_tools,
+        declared_tools: prepared.declared_tools,
+    };
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    if !prepared.stream {
+        let res = state
+            .agy_cli
+            .run_turn(&account, default_proxy.as_deref(), turn_req, None)
+            .await
+            .map_err(|err| {
+                state.agy_cli.mark_failure(&account.account_id, err.status);
+                AttemptFailure {
+                    status: StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                    detail: err.message,
+                    upstream_url: upstream_url.clone(),
+                    response: None,
+                }
+            })?;
+        state.agy_cli.mark_success(&account.account_id);
+        let usage = (
+            res.usage.input_tokens,
+            res.usage.output_tokens,
+            res.usage.total_tokens,
+            res.usage.cached_tokens,
+        );
+        let body_json = format_agy_nonstream_body(path, req_id, request_model, created, &res);
+        let bytes = serde_json::to_vec(&body_json).unwrap_or_else(|_| b"{}".to_vec());
+        let response = Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "application/json")
+            .header("x-uni-api-runtime", "rust")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "response build error"));
+        return Ok(AttemptSuccess {
+            response,
+            status: StatusCode::OK,
+            usage,
+            usage_completion: None,
+            upstream_url,
+        });
+    }
+
+    let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (sse_tx, sse_rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(64);
+    let (usage_tx, usage_rx) = tokio::sync::oneshot::channel::<(i64, i64, i64, i64)>();
+
+    let mgr = state.agy_cli.clone();
+    let endpoint = path.to_owned();
+    let model_name = request_model.to_owned();
+    let cid = format!("chatcmpl-{req_id}");
+    let include_usage = prepared.include_usage;
+
+    tokio::spawn(async move {
+        let turn_mgr = mgr.clone();
+        let turn_acc = account.clone();
+        let turn_proxy = default_proxy.clone();
+        let mut turn_handle = tokio::spawn(async move {
+            turn_mgr
+                .run_turn(&turn_acc, turn_proxy.as_deref(), turn_req, Some(delta_tx))
+                .await
+        });
+
+        let mut sent_header = false;
+        let mut sent_text_block = false;
+        let mut sse_open = true;
+
+        // Emit initial protocol headers for Anthropic / Responses streams
+        if endpoint == "/v1/messages" {
+            let start = json!({
+                "type": "message_start",
+                "message": {
+                    "id": format!("msg_{cid}"),
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model_name,
+                    "content": [],
+                    "stop_reason": Value::Null,
+                    "stop_sequence": Value::Null,
+                    "usage": {"input_tokens": 0, "output_tokens": 0}
+                }
+            });
+            sse_open = send_sse_event(&sse_tx, Some("message_start"), &start).await;
+        } else if endpoint == "/v1/responses" {
+            let created_evt = json!({
+                "type": "response.created",
+                "response": {
+                    "id": format!("resp_{cid}"),
+                    "object": "response",
+                    "status": "in_progress",
+                    "model": model_name,
+                    "output": []
+                }
+            });
+            sse_open = send_sse_event(&sse_tx, Some("response.created"), &created_evt).await;
+        }
+
+        let turn_res = loop {
+            tokio::select! {
+                maybe_delta = delta_rx.recv() => {
+                    let Some(delta) = maybe_delta else {
+                        break turn_handle.await;
+                    };
+                    if !sse_open || delta.is_empty() {
+                        continue;
+                    }
+                    if endpoint == "/v1/chat/completions" {
+                        if !sent_header {
+                            let role_chunk = json!({
+                                "id": cid,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_name,
+                                "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": Value::Null}]
+                            });
+                            sse_open = send_sse_event(&sse_tx, None, &role_chunk).await;
+                            sent_header = true;
+                        }
+                        if sse_open {
+                            let chunk = json!({
+                                "id": cid,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_name,
+                                "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": Value::Null}]
+                            });
+                            sse_open = send_sse_event(&sse_tx, None, &chunk).await;
+                        }
+                    } else if endpoint == "/v1/messages" {
+                        if !sent_text_block {
+                            let blk = json!({
+                                "type": "content_block_start",
+                                "index": 0,
+                                "content_block": {"type": "text", "text": ""}
+                            });
+                            sse_open = send_sse_event(&sse_tx, Some("content_block_start"), &blk).await;
+                            sent_text_block = true;
+                        }
+                        if sse_open {
+                            let evt = json!({
+                                "type": "content_block_delta",
+                                "index": 0,
+                                "delta": {"type": "text_delta", "text": delta}
+                            });
+                            sse_open = send_sse_event(&sse_tx, Some("content_block_delta"), &evt).await;
+                        }
+                    } else if endpoint == "/v1/responses" {
+                        let evt = json!({
+                            "type": "response.output_text.delta",
+                            "output_index": 0,
+                            "content_index": 0,
+                            "delta": delta
+                        });
+                        sse_open = send_sse_event(&sse_tx, Some("response.output_text.delta"), &evt).await;
+                    }
+                }
+                res = &mut turn_handle => {
+                    break res;
+                }
+            }
+        };
+
+        // Drain any trailing deltas sent right before turn_handle finished.
+        while let Ok(delta) = delta_rx.try_recv() {
+            if !sse_open || delta.is_empty() {
+                continue;
+            }
+            if endpoint == "/v1/chat/completions" {
+                if !sent_header {
+                    let role_chunk = json!({
+                        "id": cid,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model_name,
+                        "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": Value::Null}]
+                    });
+                    sse_open = send_sse_event(&sse_tx, None, &role_chunk).await;
+                    sent_header = true;
+                }
+                if sse_open {
+                    let chunk = json!({
+                        "id": cid,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model_name,
+                        "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": Value::Null}]
+                    });
+                    sse_open = send_sse_event(&sse_tx, None, &chunk).await;
+                }
+            } else if endpoint == "/v1/messages" {
+                if !sent_text_block {
+                    let blk = json!({
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {"type": "text", "text": ""}
+                    });
+                    sse_open = send_sse_event(&sse_tx, Some("content_block_start"), &blk).await;
+                    sent_text_block = true;
+                }
+                if sse_open {
+                    let evt = json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": delta}
+                    });
+                    sse_open = send_sse_event(&sse_tx, Some("content_block_delta"), &evt).await;
+                }
+            } else if endpoint == "/v1/responses" {
+                let evt = json!({
+                    "type": "response.output_text.delta",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": delta
+                });
+                sse_open = send_sse_event(&sse_tx, Some("response.output_text.delta"), &evt).await;
+            }
+        }
+
+        match turn_res {
+            Ok(Ok(res)) => {
+                mgr.mark_success(&account.account_id);
+                let _ = usage_tx.send((
+                    res.usage.input_tokens,
+                    res.usage.output_tokens,
+                    res.usage.total_tokens,
+                    res.usage.cached_tokens,
+                ));
+                if sse_open {
+                    emit_agy_stream_finish(
+                        &sse_tx,
+                        &endpoint,
+                        &cid,
+                        &model_name,
+                        created,
+                        &res,
+                        (sent_text_block, include_usage),
+                    )
+                    .await;
+                }
+            }
+            Ok(Err(err)) => {
+                mgr.mark_failure(&account.account_id, err.status);
+                let _ = usage_tx.send((0, 0, 0, 0));
+                if sse_open {
+                    let err_json = json!({ "error": { "message": err.message, "type": "agy_cli_error" } });
+                    let _ = send_sse_event(&sse_tx, None, &err_json).await;
+                    let _ = sse_tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+                }
+            }
+            Err(join_err) => {
+                let _ = usage_tx.send((0, 0, 0, 0));
+                if sse_open {
+                    let err_json = json!({ "error": { "message": format!("agy stream task failed: {join_err}") } });
+                    let _ = send_sse_event(&sse_tx, None, &err_json).await;
+                    let _ = sse_tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+                }
+            }
+        }
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(sse_rx);
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream; charset=utf-8")
+        .header("cache-control", "no-cache")
+        .header("x-accel-buffering", "no")
+        .header("x-uni-api-runtime", "rust")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "SSE response build error"));
+
+    Ok(AttemptSuccess {
+        response,
+        status: StatusCode::OK,
+        usage: (0, 0, 0, 0),
+        usage_completion: Some(usage_rx),
+        upstream_url,
+    })
+}
+
+async fn send_sse_event(
+    tx: &tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>,
+    event: Option<&str>,
+    payload: &Value,
+) -> bool {
+    let Ok(data) = serde_json::to_string(payload) else {
+        return true;
+    };
+    let frame = match event {
+        Some(ev) => format!("event: {ev}\ndata: {data}\n\n"),
+        None => format!("data: {data}\n\n"),
+    };
+    tx.send(Ok(Bytes::from(frame))).await.is_ok()
+}
+
+async fn emit_agy_stream_finish(
+    sse_tx: &tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>,
+    endpoint: &str,
+    cid: &str,
+    model_name: &str,
+    created: u64,
+    res: &crate::agy_cli::AgyChatResult,
+    flags: (bool, bool),
+) {
+    let (sent_text_block, include_usage) = flags;
+    if endpoint == "/v1/chat/completions" {
+        if !res.tool_calls.is_empty() {
+            let tcs: Vec<Value> = res
+                .tool_calls
+                .iter()
+                .enumerate()
+                .map(|(i, tc)| {
+                    json!({
+                        "index": i,
+                        "id": tc.id,
+                        "type": "function",
+                        "function": { "name": tc.name, "arguments": tc.arguments }
+                    })
+                })
+                .collect();
+            let tc_chunk = json!({
+                "id": cid,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_name,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": tcs}, "finish_reason": Value::Null}]
+            });
+            let _ = send_sse_event(sse_tx, None, &tc_chunk).await;
+        }
+        let finish_reason = if res.tool_calls.is_empty() {
+            "stop"
+        } else {
+            "tool_calls"
+        };
+        let end_chunk = json!({
+            "id": cid,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model_name,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]
+        });
+        let _ = send_sse_event(sse_tx, None, &end_chunk).await;
+        if include_usage {
+            let usage_chunk = json!({
+                "id": cid,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_name,
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": res.usage.input_tokens,
+                    "completion_tokens": res.usage.output_tokens,
+                    "total_tokens": res.usage.total_tokens,
+                    "prompt_tokens_details": { "cached_tokens": res.usage.cached_tokens }
+                }
+            });
+            let _ = send_sse_event(sse_tx, None, &usage_chunk).await;
+        }
+        let _ = sse_tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+    } else if endpoint == "/v1/messages" {
+        if sent_text_block {
+            let _ = send_sse_event(
+                sse_tx,
+                Some("content_block_stop"),
+                &json!({"type": "content_block_stop", "index": 0}),
+            )
+            .await;
+        }
+        let base_idx = usize::from(sent_text_block);
+        for (i, tc) in res.tool_calls.iter().enumerate() {
+            let idx = base_idx + i;
+            let input_val: Value =
+                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let _ = send_sse_event(
+                sse_tx,
+                Some("content_block_start"),
+                &json!({
+                    "type": "content_block_start",
+                    "index": idx,
+                    "content_block": { "type": "tool_use", "id": tc.id, "name": tc.name, "input": input_val }
+                }),
+            )
+            .await;
+            let _ = send_sse_event(
+                sse_tx,
+                Some("content_block_stop"),
+                &json!({"type": "content_block_stop", "index": idx}),
+            )
+            .await;
+        }
+        let stop_reason = if res.tool_calls.is_empty() {
+            "end_turn"
+        } else {
+            "tool_use"
+        };
+        let _ = send_sse_event(
+            sse_tx,
+            Some("message_delta"),
+            &json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": Value::Null},
+                "usage": {"output_tokens": res.usage.output_tokens}
+            }),
+        )
+        .await;
+        let _ = send_sse_event(sse_tx, Some("message_stop"), &json!({"type": "message_stop"})).await;
+    } else if endpoint == "/v1/responses" {
+        let completed = json!({
+            "type": "response.completed",
+            "response": format_agy_nonstream_body(endpoint, cid, model_name, created, res)
+        });
+        let _ = send_sse_event(sse_tx, Some("response.completed"), &completed).await;
+    }
+}
+
+fn format_agy_nonstream_body(
+    path: &str,
+    req_id: &str,
+    model: &str,
+    created: u64,
+    res: &crate::agy_cli::AgyChatResult,
+) -> Value {
+    if path == "/v1/messages" {
+        let mut content = Vec::new();
+        if res.tool_calls.is_empty() {
+            content.push(json!({"type": "text", "text": res.text}));
+        } else {
+            for tc in &res.tool_calls {
+                let input_val: Value =
+                    serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                content.push(json!({
+                    "type": "tool_use",
+                    "id": tc.id,
+                    "name": tc.name,
+                    "input": input_val
+                }));
+            }
+        }
+        return json!({
+            "id": format!("msg_{req_id}"),
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": content,
+            "stop_reason": if res.tool_calls.is_empty() { "end_turn" } else { "tool_use" },
+            "stop_sequence": Value::Null,
+            "usage": {
+                "input_tokens": res.usage.input_tokens,
+                "output_tokens": res.usage.output_tokens,
+                "cache_read_input_tokens": res.usage.cached_tokens,
+            }
+        });
+    }
+    if path == "/v1/responses" {
+        return json!({
+            "id": format!("resp_{req_id}"),
+            "object": "response",
+            "created_at": created,
+            "status": "completed",
+            "model": model,
+            "output": [{
+                "type": "message",
+                "id": format!("msg_{req_id}"),
+                "status": "completed",
+                "role": "assistant",
+                "content": [{
+                    "type": "output_text",
+                    "text": res.text,
+                    "annotations": []
+                }]
+            }],
+            "usage": {
+                "input_tokens": res.usage.input_tokens,
+                "output_tokens": res.usage.output_tokens,
+                "total_tokens": res.usage.total_tokens,
+                "input_tokens_details": { "cached_tokens": res.usage.cached_tokens }
+            }
+        });
+    }
+    let (message, finish_reason) = if res.tool_calls.is_empty() {
+        (
+            json!({ "role": "assistant", "content": res.text }),
+            "stop",
+        )
+    } else {
+        let tcs: Vec<Value> = res
+            .tool_calls
+            .iter()
+            .map(|tc| {
+                json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": { "name": tc.name, "arguments": tc.arguments }
+                })
+            })
+            .collect();
+        (
+            json!({ "role": "assistant", "content": Value::Null, "tool_calls": tcs }),
+            "tool_calls",
+        )
+    };
+    json!({
+        "id": format!("chatcmpl-{req_id}"),
+        "object": "chat.completion",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": finish_reason
+        }],
+        "usage": {
+            "prompt_tokens": res.usage.input_tokens,
+            "completion_tokens": res.usage.output_tokens,
+            "total_tokens": res.usage.total_tokens,
+            "prompt_tokens_details": { "cached_tokens": res.usage.cached_tokens }
+        }
+    })
 }
 
 async fn send_attempt(

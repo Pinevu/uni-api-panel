@@ -1864,6 +1864,7 @@ textarea.modal-input {
 }
 .ch-type-icon.openai { color: #10a37f; background: rgba(16, 163, 127, 0.12); }
 .ch-type-icon.antigravity { color: #3b82f6; background: rgba(59, 130, 246, 0.12); }
+.ch-type-icon.agycli { color: #10b981; background: rgba(16, 185, 129, 0.14); }
 .ch-type-icon.codex { color: #8b5cf6; background: rgba(139, 92, 246, 0.12); }
 .ch-type-icon svg { width: 19px; height: 19px; }
 .ch-type-name { display: block; font-size: 13.5px; font-weight: 700; color: var(--text-primary); }
@@ -2782,6 +2783,16 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           </span>
           <span class="ch-type-arrow">›</span>
         </button>
+        <button class="ch-type-item" type="button" onclick="pickChannelType('agy_cli')">
+          <span class="ch-type-icon agycli">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </span>
+          <span>
+            <span class="ch-type-name">Antigravity CLI（原生 agy）</span>
+            <span class="ch-type-desc">官方 agy CLI 常驻进程直连，原生指纹 · 零 Token 提取</span>
+          </span>
+          <span class="ch-type-arrow">›</span>
+        </button>
         <button class="ch-type-item" type="button" onclick="pickChannelType('antigravity')">
           <span class="ch-type-icon antigravity">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h20"/><path d="M5 20l6-14 4.5 10"/><path d="M12.5 16h5"/></svg>
@@ -2881,6 +2892,55 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           <div class="oauth-footer">
             <div class="oauth-status" id="chOauthStatus"></div>
             <button class="mini-btn" type="button" onclick="importAntigravityRefreshToken()">导入 refresh_token</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Antigravity CLI (Native agy) -->
+      <div class="form-group" id="chAgyCliPanel" style="display:none">
+        <div class="oauth-card">
+          <div class="oauth-card-head">
+            <div class="oauth-card-icon" style="color:#10b981">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            </div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <div class="oauth-card-title">Antigravity CLI（原生 agy）</div>
+                <span class="badge badge-blue" id="chAgyCliBadge">检测中…</span>
+              </div>
+              <div class="oauth-card-sub">官方 agy ACP 常驻直连 · 每账号独立隔离 HOME · 不提取 Token</div>
+            </div>
+          </div>
+          <div class="oauth-step">
+            <span class="oauth-step-index">1</span>
+            <div class="oauth-step-body">
+              <div class="oauth-step-title">生成官方 agy 登录链接</div>
+              <div class="oauth-url-row">
+                <span class="oauth-url mono" id="chAgyCliUrlText" onclick="retryOauthUrlIfFailed('agy_cli')">点击下方「生成登录链接」启动官方登录</span>
+                <button class="icon-btn-sm" type="button" onclick="copyAgyCliUrl()" aria-label="复制登录链接" title="复制登录链接">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <a id="chAgyCliOpenLink" class="btn btn-dark btn-xs" href="#" target="_blank" rel="noopener noreferrer" onclick="handleAgyCliOpen(event)">打开授权页 ↗</a>
+                <button class="btn btn-outline btn-xs" id="chAgyCliGenBtn" type="button" onclick="prepareAgyCliUrl(true)">生成登录链接</button>
+              </div>
+            </div>
+          </div>
+          <div class="oauth-step">
+            <span class="oauth-step-index">2</span>
+            <div class="oauth-step-body">
+              <div class="oauth-step-title">粘贴回调 URL 或授权码</div>
+              <div class="oauth-hint">在浏览器完成 Google 官方登录后，将回调页面完整 URL（或页面显示的授权码）粘贴于此，由官方 <span class="mono">agy</span> 完成签入。</div>
+              <div style="display:flex;gap:8px">
+                <input class="modal-input mono" id="chAgyCliCallback" placeholder="粘贴回调 URL 或授权码…" style="flex:1">
+                <button class="btn btn-primary btn-sm" id="chAgyCliSubmitBtn" type="button" onclick="submitAgyCliCode()">提交</button>
+              </div>
+            </div>
+          </div>
+          <div class="oauth-footer">
+            <div class="oauth-status" id="chAgyCliStatus"></div>
+            <button class="mini-btn" type="button" onclick="scanExistingAgyCliAccounts()">导入已登录账号</button>
           </div>
         </div>
       </div>
@@ -3213,10 +3273,14 @@ let chSelectionInitialized = false;
 let chCustomHeaders = {};
 let chOauthState = { refresh_token: '', project_id: '', email: '', auth_url: '' };
 let chCodexOauthState = { refresh_token: '', account_id: '', email: '', plan: '', auth_url: '', state: '' };
+let chAgyCliState = { auth_url: '', state: '', account_id: '', home: '' };
 let chOauthAccounts = [];
+let chAgyCliAccounts = [];
 let chOauthAwaiting = false;
 let chOauthFailed = false;
 let chCodexOauthFailed = false;
+let chAgyCliFailed = false;
+let chAgyCliRuntime = null;
 const QUOTA_CACHE = {};
 const PROBE_CACHE = {};
 
@@ -4563,6 +4627,11 @@ const CHANNEL_CATEGORIES = [
     icon: '<svg viewBox="0 0 24 24" fill="currentColor" width="13" height="13"><path d="M21.3 9.8a5.6 5.6 0 0 0-.5-4.6 5.7 5.7 0 0 0-6.1-2.7A5.6 5.6 0 0 0 10.4 1a5.7 5.7 0 0 0-5.4 3.9 5.6 5.6 0 0 0-3.7 2.7 5.7 5.7 0 0 0 .7 6.6 5.6 5.6 0 0 0 .5 4.6 5.7 5.7 0 0 0 6.1 2.7 5.6 5.6 0 0 0 4.3 1.5 5.7 5.7 0 0 0 5.4-3.9 5.6 5.6 0 0 0 3.7-2.7 5.7 5.7 0 0 0-.7-6.6Z"/></svg>'
   },
   {
+    key: 'agy_cli',
+    name: '原生 agy',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>'
+  },
+  {
     key: 'antigravity',
     name: 'Antigravity',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13"><path d="M2 20h20"/><path d="M5 20l6-14 4.5 10"/><path d="M12.5 16h5"/></svg>'
@@ -4656,6 +4725,11 @@ function getProviderCategory(p) {
   const engine = (p.engine || '').toLowerCase();
   const baseUrl = (p.base_url || '').toLowerCase();
   const oauth = p.preferences?.oauth || {};
+  const hasAgyCli = (Array.isArray(p.preferences?.agy_accounts) && p.preferences.agy_accounts.length > 0)
+    || (Array.isArray(p.preferences?.agy_cli_accounts) && p.preferences.agy_cli_accounts.length > 0);
+  if (engine === 'agy-cli' || engine === 'agy_cli' || p.preferences?.auth_mode === 'agy_cli' || baseUrl.startsWith('agy://') || hasAgyCli) {
+    return 'agy_cli';
+  }
   const hasAg = (Array.isArray(p.preferences?.oauth_accounts) && p.preferences.oauth_accounts.length > 0)
     || (Array.isArray(p.preferences?.antigravity_accounts) && p.preferences.antigravity_accounts.length > 0);
   if (engine === 'codex' || p.preferences?.auth_mode === 'codex_oauth' || baseUrl.includes('chatgpt.com/backend-api') || Boolean(oauth.account_id) || Boolean(oauth.chatgpt_account_id)) {
@@ -4691,6 +4765,7 @@ async function loadChannels() {
 function renderSingleChannelCard(p, i, searchQuery) {
   const cat = getProviderCategory(p);
   const isAntigravity = cat === 'antigravity';
+  const isAgyCli = cat === 'agy_cli';
   const isCodex = cat === 'codex';
   const models = (Array.isArray(p.models) && p.models.length) ? p.models : (Array.isArray(p.model) ? p.model : []);
   const cacheEngine = (p.engine || 'gpt').toLowerCase();
@@ -4698,6 +4773,7 @@ function renderSingleChannelCard(p, i, searchQuery) {
   const cacheEnabled = cacheCompatible && p.preferences?.prompt_cache_affinity !== false;
   const cacheRetention = p.preferences?.prompt_cache_retention || '24h';
   const agCount = channelAccounts(p).length;
+  const agyCliCount = agyCliAccounts(p).length;
   const probe = PROBE_CACHE[p.provider];
   const autoOpen = Boolean(searchQuery);
 
@@ -4705,19 +4781,25 @@ function renderSingleChannelCard(p, i, searchQuery) {
   if (probe?.loading) {
     probeHtml = '<div class="ch-probe-result" style="background:var(--bg-subtle);color:var(--text-muted)">正在探测上游连通性…</div>';
   } else if (probe?.ok) {
-    const srcHint = probe.source === 'codex_snapshot' ? '（快照）' : '';
+    const srcHint = probe.source === 'codex_snapshot'
+      ? '（快照）'
+      : probe.source === 'agy_cli_native'
+        ? '（原生 agy）'
+        : '';
     probeHtml = `<div class="ch-probe-result ok">✓ 连通正常 · ${probe.latency_ms}ms${probe.model_count != null ? ` · ${probe.model_count} 个上游模型${srcHint}` : ''}</div>`;
   } else if (probe && probe.ok === false) {
     probeHtml = `<div class="ch-probe-result err">✗ 探测失败：${esc(probe.error || '连接异常')}</div>`;
   }
 
-  const hostOrType = isAntigravity
-    ? `<span class="badge badge-blue">Antigravity · ${agCount} 账号</span>`
-    : isCodex
-      ? '<span class="badge badge-purple">Codex OAuth</span>'
-      : p.base_url
-        ? `<span class="ch-url-hint" title="${esc(p.base_url)}">${esc(safeHostHint(p.base_url))}</span>`
-        : '';
+  const hostOrType = isAgyCli
+    ? `<span class="badge badge-green">原生 agy · ${agyCliCount} 账号</span>`
+    : isAntigravity
+      ? `<span class="badge badge-blue">Antigravity · ${agCount} 账号</span>`
+      : isCodex
+        ? '<span class="badge badge-purple">Codex OAuth</span>'
+        : p.base_url
+          ? `<span class="ch-url-hint" title="${esc(p.base_url)}">${esc(safeHostHint(p.base_url))}</span>`
+          : '';
 
   return `<div class="ch-card" data-provider-idx="${i}">
     <div class="ch-top">
@@ -4733,7 +4815,7 @@ function renderSingleChannelCard(p, i, searchQuery) {
       ${p.preferences?.proxy ? `<span class="badge badge-amber" title="${esc(p.preferences.proxy)}">代理</span>` : ''}
     </div>
     ${probeHtml}
-    ${isAntigravity ? `<div class="quota-box" id="quota-box-${i}" data-provider="${esc(p.provider || '')}"></div>` : ''}
+    ${(isAntigravity || isAgyCli) ? `<div class="quota-box" id="quota-box-${i}" data-provider="${esc(p.provider || '')}"></div>` : ''}
     <div class="ch-body ${autoOpen ? 'open' : ''}" id="ch-body-${i}">
       ${models.length
         ? `<div class="tags">${models.map(m => renderModelTag(m, searchQuery)).join('')}</div>`
@@ -4779,7 +4861,8 @@ function renderChannelsView() {
       <div class="section-bar"><span class="section-title">路由反查命中 ${matched.length} 个渠道</span></div>
       <div class="cards-grid-2">${matched.map(({ p, idx }) => renderSingleChannelCard(p, idx, query)).join('')}</div>`;
     matched.forEach(({ p, idx }) => {
-      if (getProviderCategory(p) === 'antigravity') {
+      const cat = getProviderCategory(p);
+      if (cat === 'antigravity' || cat === 'agy_cli') {
         if (!QUOTA_CACHE[p.provider]) loadQuota(idx, false);
         else renderQuotaForChannel(idx, p.provider);
       }
@@ -4787,7 +4870,7 @@ function renderChannelsView() {
     return;
   }
 
-  const grouped = { openai: [], antigravity: [], codex: [] };
+  const grouped = { openai: [], agy_cli: [], antigravity: [], codex: [] };
   providers.forEach((p, i) => grouped[getProviderCategory(p)].push({ p, i }));
   const validCats = CHANNEL_CATEGORIES.filter(c => grouped[c.key].length > 0);
   if (!validCats.some(c => c.key === currentChannelCat)) currentChannelCat = validCats[0].key;
@@ -4801,7 +4884,8 @@ function renderChannelsView() {
     </div>
     <div class="cards-grid-2">${list.map(({ p, i }) => renderSingleChannelCard(p, i, '')).join('')}</div>`;
   list.forEach(({ p, i }) => {
-    if (getProviderCategory(p) === 'antigravity') {
+    const cat = getProviderCategory(p);
+    if (cat === 'antigravity' || cat === 'agy_cli') {
       if (!QUOTA_CACHE[p.provider]) loadQuota(i, false);
       else renderQuotaForChannel(i, p.provider);
     }
@@ -4871,6 +4955,12 @@ function channelAccounts(p) {
   if (Array.isArray(list) && list.length) return list.filter(a => a && a.refresh_token);
   const oauth = p?.preferences?.oauth;
   return oauth?.refresh_token ? [oauth] : [];
+}
+
+function agyCliAccounts(p) {
+  const list = p?.preferences?.agy_accounts || p?.preferences?.agy_cli_accounts;
+  if (Array.isArray(list) && list.length) return list.filter(a => a && (a.account_id || a.home));
+  return [];
 }
 
 function renderQuotaWindowRow(label, win) {
@@ -4947,9 +5037,10 @@ async function loadQuota(idx, force) {
   const p = configData?.providers?.[idx];
   if (!p) return;
   const name = p.provider;
-  const accounts = channelAccounts(p);
+  const isAgyCli = getProviderCategory(p) === 'agy_cli';
+  const accounts = isAgyCli ? agyCliAccounts(p) : channelAccounts(p);
   if (!accounts.length) {
-    QUOTA_CACHE[name] = { status: 'error', message: '未配置 OAuth 凭据' };
+    QUOTA_CACHE[name] = { status: 'error', message: isAgyCli ? '未绑定官方 agy 账号' : '未配置 OAuth 凭据' };
     renderQuotaForChannel(idx, name);
     return;
   }
@@ -4960,7 +5051,23 @@ async function loadQuota(idx, force) {
   QUOTA_CACHE[name] = { status: 'loading' };
   renderQuotaForChannel(idx, name);
   try {
-    if (accounts.length > 1) {
+    if (isAgyCli) {
+      if (accounts.length > 1) {
+        const data = await oauthAdminPost('/v1/oauth/agy_cli/quota', {
+          accounts: accounts.map(a => ({ account_id: a.account_id || '', home: a.home || '', email: a.email || '', proxy: a.proxy || '' })),
+          proxy: p.preferences?.proxy || ''
+        });
+        QUOTA_CACHE[name] = { status: 'ready', accounts: data.accounts || [] };
+      } else {
+        const data = await oauthAdminPost('/v1/oauth/agy_cli/quota', {
+          account_id: accounts[0].account_id || '',
+          home: accounts[0].home || '',
+          email: accounts[0].email || '',
+          proxy: accounts[0].proxy || p.preferences?.proxy || ''
+        });
+        QUOTA_CACHE[name] = { status: 'ready', data };
+      }
+    } else if (accounts.length > 1) {
       const data = await oauthAdminPost('/v1/oauth/antigravity/quota', {
         accounts: accounts.map(a => ({ email: a.email || '', refresh_token: a.refresh_token, project_id: a.project_id || '', proxy: a.proxy || '' })),
         proxy: p.preferences?.proxy || ''
@@ -5038,7 +5145,7 @@ function openChannelEditor(i, presetType) {
   const isNew = i === -1;
   const preset = presetType || (isNew ? 'openai' : '');
   $('#chModalTitle').textContent = isNew
-    ? (preset === 'antigravity' ? '添加 Antigravity 渠道' : preset === 'codex' ? '添加 Codex 渠道' : '添加通用渠道')
+    ? (preset === 'agy_cli' ? '添加 Antigravity CLI 渠道' : preset === 'antigravity' ? '添加 Antigravity 渠道' : preset === 'codex' ? '添加 Codex 渠道' : '添加通用渠道')
     : '编辑渠道配置';
   $('#chModal').dataset.index = i;
   $('#chSearchModel').value = '';
@@ -5050,19 +5157,23 @@ function openChannelEditor(i, presetType) {
   chCustomHeaders = {};
   chOauthState = { refresh_token: '', project_id: '', email: '', auth_url: '' };
   chCodexOauthState = { refresh_token: '', account_id: '', email: '', plan: '', auth_url: '', state: '' };
+  chAgyCliState = { auth_url: '', state: '', account_id: '', home: '' };
   chOauthAccounts = [];
+  chAgyCliAccounts = [];
   chOauthAwaiting = false;
   chOauthFailed = false;
   chCodexOauthFailed = false;
+  chAgyCliFailed = false;
   $('#chHeaders').value = '';
   $('#chOauthCallback').value = '';
   $('#chCodexOauthCallback').value = '';
-  $('#chAuthMode').value = preset === 'antigravity' ? 'antigravity_oauth' : preset === 'codex' ? 'codex_oauth' : 'apikey';
+  if ($('#chAgyCliCallback')) $('#chAgyCliCallback').value = '';
+  $('#chAuthMode').value = preset === 'agy_cli' ? 'agy_cli' : preset === 'antigravity' ? 'antigravity_oauth' : preset === 'codex' ? 'codex_oauth' : 'apikey';
   setPromptCacheAffinity({});
 
   if (isNew) {
-    $('#chName').value = preset === 'antigravity' ? 'Antigravity' : preset === 'codex' ? 'Codex' : '';
-    $('#chUrl').value = preset === 'antigravity' ? 'https://daily-cloudcode-pa.googleapis.com' : preset === 'codex' ? 'https://chatgpt.com/backend-api' : '';
+    $('#chName').value = preset === 'agy_cli' ? 'Antigravity CLI' : preset === 'antigravity' ? 'Antigravity' : preset === 'codex' ? 'Codex' : '';
+    $('#chUrl').value = preset === 'agy_cli' ? 'agy://local' : preset === 'antigravity' ? 'https://daily-cloudcode-pa.googleapis.com' : preset === 'codex' ? 'https://chatgpt.com/backend-api' : '';
     $('#chKey').value = '';
     $('#chProxy').value = '';
     $('#chModelsManual').value = '';
@@ -5077,7 +5188,10 @@ function openChannelEditor(i, presetType) {
     $('#chKey').value = Array.isArray(p.api) ? p.api.join(',') : (p.api || '');
     $('#chProxy').value = p.preferences?.proxy || '';
     const oauth = p.preferences?.oauth || {};
-    if (cat === 'codex') {
+    if (cat === 'agy_cli') {
+      $('#chAuthMode').value = 'agy_cli';
+      chAgyCliAccounts = agyCliAccounts(p).map(a => ({ ...a, account_id: a.account_id || '', home: a.home || '', email: a.email || '' }));
+    } else if (cat === 'codex') {
       $('#chAuthMode').value = 'codex_oauth';
       let acctId = oauth.account_id || oauth.chatgpt_account_id || '';
       let rfToken = oauth.refresh_token || '';
@@ -5125,7 +5239,11 @@ function openChannelEditor(i, presetType) {
 function updateChannelFetchHint() {
   if (chAllModels.length > 0) return;
   const mode = $('#chAuthMode').value;
-  if (mode === 'antigravity_oauth') {
+  if (mode === 'agy_cli') {
+    $('#chFetchStatus').textContent = chAgyCliAccounts.length
+      ? '已绑定官方 agy 账号，点击「拉取模型」通过原生 ACP 实时获取上游最新模型'
+      : '完成官方 agy 登录或导入已登录账号后，点击「拉取模型」实时同步';
+  } else if (mode === 'antigravity_oauth') {
     $('#chFetchStatus').textContent = chOauthAccounts.length
       ? '已绑定 Google 账号，点击「拉取模型」实时获取上游最新模型（留空则启动自动发现）'
       : '完成 Google 授权后将自动拉取上游最新模型，或点击「拉取模型」手动同步';
@@ -5140,18 +5258,24 @@ function updateChannelFetchHint() {
 
 function syncAuthModeUI() {
   const mode = $('#chAuthMode').value;
+  const isAgyCli = mode === 'agy_cli';
   const isAg = mode === 'antigravity_oauth';
   const isCx = mode === 'codex_oauth';
-  const isOauth = isAg || isCx;
+  const isOauth = isAgyCli || isAg || isCx;
 
   $('#chApiKeyGroup').style.display = isOauth ? 'none' : '';
   $('#chUrlGroup').style.display = isOauth ? 'none' : '';
   $('#chHeadersGroup').style.display = isOauth ? 'none' : '';
+  $('#chAgyCliPanel').style.display = isAgyCli ? '' : 'none';
   $('#chOauthPanel').style.display = isAg ? '' : 'none';
   $('#chCodexOauthPanel').style.display = isCx ? '' : 'none';
   $('#chFetchBtn').style.display = '';
 
-  if (isAg) {
+  if (isAgyCli) {
+    renderAgyCliStatus();
+    applyAgyCliUrl(chAgyCliState.auth_url, chAgyCliAccounts.length ? '点击「生成登录链接」可继续添加原生 agy 账号' : '点击下方「生成登录链接」启动官方 agy 登录');
+    refreshAgyCliRuntime();
+  } else if (isAg) {
     renderOauthStatus();
     if (chOauthState.auth_url) applyOauthUrl(chOauthState.auth_url);
     else if (!chOauthAccounts.length) prepareOauthUrl(false);
@@ -5205,6 +5329,169 @@ function applyCodexOauthUrl(url, placeholder) {
 function retryOauthUrlIfFailed(kind) {
   if (kind === 'ag' && chOauthFailed) prepareOauthUrl(true);
   if (kind === 'codex' && chCodexOauthFailed) prepareCodexOauthUrl(true);
+  if (kind === 'agy_cli' && (chAgyCliFailed || !chAgyCliState.auth_url)) prepareAgyCliUrl(true);
+}
+
+async function refreshAgyCliRuntime() {
+  const badge = $('#chAgyCliBadge');
+  if (badge) {
+    badge.className = 'badge badge-blue';
+    badge.textContent = '检测中…';
+  }
+  try {
+    const info = await api('/v1/oauth/agy_cli/status');
+    chAgyCliRuntime = info;
+    if (badge) {
+      if (info.installed) {
+        const ver = info.version ? `agy ${info.version}` : 'agy 已就绪';
+        const res = `常驻 ${info.active_residents ?? 0}/${info.max_residents ?? 2}`;
+        badge.className = 'badge badge-green';
+        badge.textContent = `${ver} · ${res}`;
+        badge.title = `${info.binary_path || ''} · 账号目录: ${info.accounts_dir || ''}`;
+      } else {
+        badge.className = 'badge badge-red';
+        badge.textContent = '未检测到 agy';
+        badge.title = '请先在宿主机安装官方 agy 并挂载到容器 /usr/local/bin/agy';
+      }
+    }
+  } catch (e) {
+    chAgyCliRuntime = null;
+    if (badge) {
+      badge.className = 'badge badge-red';
+      badge.textContent = '检测失败';
+      badge.title = e.message || '';
+    }
+  }
+}
+
+function applyAgyCliUrl(url, placeholder) {
+  chAgyCliState.auth_url = isSafeHttpUrl(url) ? url : '';
+  chAgyCliFailed = false;
+  const link = $('#chAgyCliOpenLink');
+  const txt = $('#chAgyCliUrlText');
+  const btn = $('#chAgyCliGenBtn');
+  if (link) link.setAttribute('href', chAgyCliState.auth_url || '#');
+  if (txt) {
+    txt.classList.remove('retryable');
+    txt.textContent = chAgyCliState.auth_url ? shortUrl(chAgyCliState.auth_url) : (placeholder || '点击下方「生成登录链接」启动官方 agy 登录');
+    txt.title = chAgyCliState.auth_url;
+  }
+  if (btn) btn.textContent = chAgyCliState.auth_url ? '重新生成链接' : '生成登录链接';
+}
+
+async function prepareAgyCliUrl(force) {
+  if (!force && chAgyCliState.auth_url) return chAgyCliState.auth_url;
+  const btn = $('#chAgyCliGenBtn');
+  const txt = $('#chAgyCliUrlText');
+  if (btn) btn.disabled = true;
+  if (txt) {
+    txt.classList.remove('retryable');
+    txt.textContent = '正在拉起官方 agy 获取登录链接…';
+  }
+  try {
+    const d = await oauthAdminPost('/v1/oauth/agy_cli/start', { proxy: $('#chProxy').value.trim() });
+    chAgyCliState = {
+      auth_url: d.auth_url || '',
+      state: d.state || '',
+      account_id: d.account_id || '',
+      home: d.home || ''
+    };
+    applyAgyCliUrl(d.auth_url || '');
+    return chAgyCliState.auth_url;
+  } catch (e) {
+    chAgyCliFailed = true;
+    if (txt) {
+      txt.textContent = '生成失败，点击重试';
+      txt.classList.add('retryable');
+    }
+    showToast('启动官方 agy 登录失败：' + e.message, 'error');
+    return '';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleAgyCliOpen(event) {
+  if (chAgyCliState.auth_url) return;
+  event.preventDefault();
+  const url = await prepareAgyCliUrl(true);
+  if (url) showToast('官方登录链接已就绪，请再次点击「打开授权页」');
+}
+
+function copyAgyCliUrl() {
+  if (!chAgyCliState.auth_url) return showToast('请先生成登录链接', 'error');
+  copyText(chAgyCliState.auth_url);
+}
+
+function renderAgyCliStatus() {
+  const el = $('#chAgyCliStatus');
+  if (!el) return;
+  el.classList.toggle('ok', chAgyCliAccounts.length > 0);
+  const rows = chAgyCliAccounts.map((a, i) => `<div class="oauth-account">
+    <div><span class="oauth-account-mail">${esc(a.email || a.account_id || '官方 agy 账号')}</span><span class="oauth-account-project mono">${esc(a.account_id || a.home || '')}</span></div>
+    <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+  </div>`).join('');
+  el.innerHTML = rows || '<div><span class="oauth-dot"></span>尚未绑定官方 agy 账号</div>';
+}
+
+async function submitAgyCliCode() {
+  const raw = ($('#chAgyCliCallback')?.value || '').trim();
+  if (!raw) return showToast('请先粘贴回调 URL 或授权码', 'error');
+  if (!chAgyCliState.state) return showToast('请先点击第 1 步「生成登录链接」', 'error');
+  const btn = $('#chAgyCliSubmitBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await oauthAdminPost('/v1/oauth/agy_cli/submit', {
+      state: chAgyCliState.state,
+      callback_url: raw
+    });
+    const entry = {
+      account_id: data.account_id || chAgyCliState.account_id || '',
+      home: data.home || chAgyCliState.home || '',
+      email: data.email || ''
+    };
+    const ex = chAgyCliAccounts.findIndex(a => (entry.account_id && a.account_id === entry.account_id) || (entry.home && a.home === entry.home));
+    if (ex >= 0) chAgyCliAccounts[ex] = entry; else chAgyCliAccounts.push(entry);
+    if (!$('#chName').value.trim() || $('#chName').value.trim() === 'Antigravity CLI') {
+      $('#chName').value = entry.email ? `agy-${entry.email.split('@')[0]}` : 'Antigravity CLI';
+    }
+    chAgyCliState = { auth_url: '', state: '', account_id: '', home: '' };
+    $('#chAgyCliCallback').value = '';
+    applyAgyCliUrl('', '账号已签入，点击「生成登录链接」可继续添加账号');
+    renderAgyCliStatus();
+    updateChannelFetchHint();
+    refreshAgyCliRuntime();
+    showToast(`官方 agy 登录成功${entry.email ? '：' + entry.email : ''}`);
+    if (!chAllModels.length) fetchProviderModels(true);
+  } catch (e) {
+    showToast('官方 agy 登录失败：' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function scanExistingAgyCliAccounts() {
+  try {
+    const info = await api('/v1/oauth/agy_cli/status');
+    chAgyCliRuntime = info;
+    const found = (info.accounts || []).filter(a => a && a.signed_in && (a.account_id || a.home));
+    if (!found.length) {
+      return showToast('服务器账号目录暂未发现已登录的 agy 账号，请使用第 1 步登录', 'error');
+    }
+    let added = 0;
+    found.forEach(a => {
+      const ex = chAgyCliAccounts.findIndex(x => (a.account_id && x.account_id === a.account_id) || (a.home && x.home === a.home));
+      const entry = { account_id: a.account_id || '', home: a.home || '', email: a.email || '' };
+      if (ex >= 0) chAgyCliAccounts[ex] = entry;
+      else { chAgyCliAccounts.push(entry); added++; }
+    });
+    renderAgyCliStatus();
+    updateChannelFetchHint();
+    showToast(added > 0 ? `已导入 ${added} 个服务器已登录 agy 账号` : `已同步 ${found.length} 个已登录账号`);
+    if (!chAllModels.length) fetchProviderModels(true);
+  } catch (e) {
+    showToast('扫描已登录账号失败：' + e.message, 'error');
+  }
 }
 
 async function prepareOauthUrl(force) {
@@ -5391,7 +5678,7 @@ function fillCodexModels(silent) {
 
 function fillCurrentRecommendModels(silent) {
   const mode = $('#chAuthMode').value;
-  if (mode === 'antigravity_oauth') return fillAntigravityModels(silent);
+  if (mode === 'antigravity_oauth' || mode === 'agy_cli') return fillAntigravityModels(silent);
   if (mode === 'codex_oauth') return fillCodexModels(silent);
   applyRecommendedModels(['gpt-5.4', 'gpt-5.4-mini', 'claude-sonnet-4-5', 'gemini-2.5-pro', 'deepseek-chat', 'deepseek-reasoner'], '通用', silent);
 }
@@ -5532,7 +5819,24 @@ async function fetchProviderModels(silent = false) {
   const providerName = idx >= 0 ? (configData?.providers?.[idx]?.provider || '') : '';
   let payload;
 
-  if (mode === 'antigravity_oauth') {
+  if (mode === 'agy_cli') {
+    if (!chAgyCliAccounts.length) {
+      if (!silent) showToast('请先完成至少一个官方 agy 账号登录或导入已登录账号', 'error');
+      return;
+    }
+    payload = {
+      auth_mode: 'agy_cli',
+      agy_accounts: chAgyCliAccounts.map(a => ({
+        account_id: a.account_id || '',
+        home: a.home || '',
+        email: a.email || '',
+        proxy: a.proxy || '',
+        enabled: a.enabled !== false
+      })),
+      proxy
+    };
+    if (providerName) payload.provider = providerName;
+  } else if (mode === 'antigravity_oauth') {
     if (!chOauthAccounts.length) {
       if (!silent) showToast('请先授权或导入至少一个 Google 账号', 'error');
       return;
@@ -5586,7 +5890,7 @@ async function fetchProviderModels(silent = false) {
     if (!fetched.length) throw new Error('返回模型列表为空');
     const prevSet = new Set(chAllModels);
     const addedCount = fetched.filter(m => !prevSet.has(m)).length;
-    chAllModels = (mode === 'codex_oauth' || mode === 'antigravity_oauth')
+    chAllModels = (mode === 'codex_oauth' || mode === 'antigravity_oauth' || mode === 'agy_cli')
       ? [...new Set([...fetched, ...chAllModels])]
       : [...new Set([...chAllModels, ...fetched])].sort();
     if (!chSelectionInitialized || chSelectedSet.size === 0) {
@@ -5600,9 +5904,11 @@ async function fetchProviderModels(silent = false) {
     const msText = d.latency_ms != null ? ` (${d.latency_ms}ms)` : '';
     const srcText = d.source === 'codex_snapshot'
       ? ' · 内置最新快照'
-      : (d.source === 'antigravity_upstream' || d.source === 'codex_upstream')
-        ? ' · 上游实时拉取'
-        : '';
+      : d.source === 'agy_cli_native'
+        ? ' · 原生 agy 拉取'
+        : (d.source === 'antigravity_upstream' || d.source === 'codex_upstream')
+          ? ' · 上游实时拉取'
+          : '';
     const diffText = prevSet.size > 0 && addedCount > 0 ? `，新增 ${addedCount} 个` : '';
     $('#chFetchStatus').innerHTML = `<span style="color:var(--success)">✓ 成功拉取 ${fetched.length} 个模型${diffText}${srcText}${msText}</span>`;
     if (!silent) showToast(`成功拉取 ${fetched.length} 个上游模型`);
@@ -5617,6 +5923,7 @@ async function fetchProviderModels(silent = false) {
 async function saveChannel() {
   const name = $('#chName').value.trim();
   const mode = $('#chAuthMode').value;
+  const isAgyCli = mode === 'agy_cli';
   const isAg = mode === 'antigravity_oauth';
   const isCx = mode === 'codex_oauth';
   let url = $('#chUrl').value.trim();
@@ -5624,7 +5931,11 @@ async function saveChannel() {
   updateChannelCustomHeaders();
 
   if (!name) return showToast('请填写渠道名称', 'error');
-  if (isAg) {
+  if (isAgyCli) {
+    if (!chAgyCliAccounts.length) return showToast('请先完成至少一个官方 agy 账号登录', 'error');
+    url = 'agy://local';
+    key = '__agy_cli__';
+  } else if (isAg) {
     if (!chOauthAccounts.length) return showToast('请先授权或导入至少一个 Google 账号', 'error');
     if (!url) url = 'https://daily-cloudcode-pa.googleapis.com';
     key = 'oauth';
@@ -5649,13 +5960,33 @@ async function saveChannel() {
   const proxy = $('#chProxy').value.trim();
   if (proxy) prefs.proxy = proxy; else delete prefs.proxy;
 
-  if (isAg) {
+  if (isAgyCli) {
+    prefs.auth_mode = 'agy_cli';
+    prefs.agy_accounts = chAgyCliAccounts.map(a => ({
+      ...a,
+      account_id: a.account_id || '',
+      home: a.home || '',
+      email: a.email || ''
+    }));
+    delete prefs.oauth;
+    delete prefs.oauth_accounts;
+    delete prefs.antigravity_accounts;
+  } else if (isAg) {
+    delete prefs.agy_accounts;
+    delete prefs.agy_cli_accounts;
+    if (prefs.auth_mode === 'agy_cli') delete prefs.auth_mode;
     prefs.oauth_accounts = chOauthAccounts.map(a => ({ ...a, refresh_token: a.refresh_token, project_id: a.project_id || '', email: a.email || '' }));
     prefs.oauth = { ...prefs.oauth_accounts[0] };
   } else if (isCx) {
+    delete prefs.agy_accounts;
+    delete prefs.agy_cli_accounts;
+    if (prefs.auth_mode === 'agy_cli') delete prefs.auth_mode;
     delete prefs.oauth_accounts;
     prefs.oauth = { email: chCodexOauthState.email || '', account_id: chCodexOauthState.account_id || '', refresh_token: chCodexOauthState.refresh_token || '', plan: chCodexOauthState.plan || '' };
   } else {
+    delete prefs.agy_accounts;
+    delete prefs.agy_cli_accounts;
+    if (prefs.auth_mode === 'agy_cli') delete prefs.auth_mode;
     delete prefs.oauth;
     delete prefs.oauth_accounts;
   }
@@ -5673,9 +6004,10 @@ async function saveChannel() {
   }
 
   const provider = { ...prev, provider: name, base_url: url, api: key, models, model: models };
-  if (isAg) provider.engine = 'antigravity';
+  if (isAgyCli) provider.engine = 'agy-cli';
+  else if (isAg) provider.engine = 'antigravity';
   else if (isCx) provider.engine = 'codex';
-  else if (['antigravity', 'codex'].includes((provider.engine || '').toLowerCase())) delete provider.engine;
+  else if (['antigravity', 'codex', 'agy-cli', 'agy_cli'].includes((provider.engine || '').toLowerCase())) delete provider.engine;
   delete provider.headers;
   if (Object.keys(prefs).length) provider.preferences = prefs; else delete provider.preferences;
 

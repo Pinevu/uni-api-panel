@@ -39,6 +39,7 @@ pub struct AppState {
     pub config_publisher: RuntimeConfigPublisher,
     pub native_responses_config: NativeConfigStore,
     pub codex_oauth: CodexOAuthManager,
+    pub agy_cli: crate::agy_cli::AgyCliManager,
     pub antigravity_oauth: crate::antigravity_oauth::AntigravityOAuth,
     pub antigravity_accounts: crate::antigravity_accounts::AccountPool,
     pub started_unix: i64,
@@ -80,6 +81,7 @@ impl AppState {
             config_publisher,
             native_responses_config: NativeConfigStore::new(),
             codex_oauth: CodexOAuthManager::new(),
+            agy_cli: crate::agy_cli::AgyCliManager::new(),
             antigravity_oauth: crate::antigravity_oauth::AntigravityOAuth::new(),
             antigravity_accounts: crate::antigravity_accounts::AccountPool::new(),
             started_unix: std::time::SystemTime::now()

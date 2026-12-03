@@ -361,6 +361,13 @@ async fn discover_provider_models(
         .and_then(Value::as_str)
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| infer_engine(base_url));
+    let has_agy_cli = prefs
+        .and_then(|p| p.get("agy_accounts"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    if engine == "agy-cli" || auth_mode == "agy_cli" || has_agy_cli {
+        return discover_agy_cli_models(provider, proxy).await;
+    }
     let has_ag_oauth = prefs
         .and_then(|p| {
             p.get("oauth_accounts")
@@ -487,6 +494,23 @@ async fn discover_provider_models(
         .await
         .map_err(|error| format!("decode model discovery response from {url}: {error}"))?;
     Ok(discovered_model_ids(&payload))
+}
+
+async fn discover_agy_cli_models(
+    provider: &Value,
+    proxy: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let prefs = provider
+        .get("preferences")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let accounts = crate::agy_cli::accounts_from_preferences(&prefs);
+    if accounts.is_empty() {
+        return Err("原生 agy CLI 账号尚未配置，无法自动发现模型".into());
+    }
+    let manager = crate::agy_cli::AgyCliManager::new();
+    manager.fetch_models(&accounts, proxy).await
 }
 
 async fn discover_antigravity_models(
@@ -855,6 +879,7 @@ fn compile_provider(value: &Value) -> Option<Value> {
     let private_key = scalar_string(item.get("private_key").unwrap_or(&Value::Null));
     let provider_api = match item.get("api") {
         Some(value) if !value.is_null() => value.clone(),
+        _ if engine.eq_ignore_ascii_case("agy-cli") => Value::String("__agy_cli__".into()),
         _ if engine.eq_ignore_ascii_case("aws") && !aws_access_key.trim().is_empty() => {
             Value::String(aws_access_key.clone())
         }
@@ -906,6 +931,9 @@ fn compile_provider(value: &Value) -> Option<Value> {
 
 fn infer_engine(base_url: &str) -> String {
     let lower = base_url.trim().to_ascii_lowercase();
+    if lower.starts_with("agy://") {
+        return "agy-cli".into();
+    }
     if lower.contains("cloudcode-pa.googleapis.com") {
         return "antigravity".into();
     }
