@@ -705,10 +705,10 @@ impl AgyCliManager {
                     let now = Instant::now();
                     let keys: Vec<String> = map
                         .iter()
-                        .filter_map(|(k, s)| {
-                            (now.saturating_duration_since(s.created_at) >= LOGIN_SESSION_TTL)
-                                .then(|| k.clone())
+                        .filter(|(_, s)| {
+                            now.saturating_duration_since(s.created_at) >= LOGIN_SESSION_TTL
                         })
+                        .map(|(k, _)| k.clone())
                         .collect();
                     for k in keys {
                         if let Some(s) = map.remove(&k) {
