@@ -1,6 +1,6 @@
 [project]
 name = "uni-api"
-version = "1.7.351"
+version = "1.7.352"
 description = "Unified large language model API gateway with OpenAI-compatible routing"
 readme = "README.md"
 license = { file = "LICENSE" }
