@@ -2957,7 +2957,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
                 <div class="oauth-card-title">Antigravity CLI（原生 agy）</div>
                 <span class="badge badge-blue" id="chAgyCliBadge">检测中…</span>
               </div>
-              <div class="oauth-card-sub">官方 agy ACP 常驻直连 · 每账号独立隔离 HOME · 不提取 Token</div>
+              <div class="oauth-card-sub">官方 agy ACP 串行限速直连 · 每账号独立隔离 HOME/XDG · 可绑定独立代理</div>
             </div>
           </div>
           <div class="oauth-step">
@@ -5132,7 +5132,8 @@ async function loadQuota(idx, force) {
       if (accounts.length > 1) {
         const data = await oauthAdminPost('/v1/oauth/agy_cli/quota', {
           accounts: accounts.map(a => ({ account_id: a.account_id || '', home: a.home || '', email: a.email || '', proxy: a.proxy || '' })),
-          proxy: p.preferences?.proxy || ''
+          proxy: p.preferences?.proxy || '',
+          force: Boolean(force)
         });
         QUOTA_CACHE[name] = { status: 'ready', accounts: data.accounts || [] };
       } else {
@@ -5140,7 +5141,8 @@ async function loadQuota(idx, force) {
           account_id: accounts[0].account_id || '',
           home: accounts[0].home || '',
           email: accounts[0].email || '',
-          proxy: accounts[0].proxy || p.preferences?.proxy || ''
+          proxy: accounts[0].proxy || p.preferences?.proxy || '',
+          force: Boolean(force)
         });
         QUOTA_CACHE[name] = { status: 'ready', data };
       }
@@ -5424,7 +5426,7 @@ async function refreshAgyCliRuntime() {
         const res = `常驻 ${info.active_residents ?? 0}/${info.max_residents ?? 2}`;
         badge.className = 'badge badge-green';
         badge.textContent = `${ver} · ${res}`;
-        badge.title = `${info.binary_path || ''} · 账号目录: ${info.accounts_dir || ''}`;
+        badge.title = `${info.binary_path || ''} · 账号并发≤${info.max_concurrent_per_account ?? 1} · 间隔≥${info.min_turn_interval_ms ?? 1200}ms`;
       } else {
         badge.className = 'badge badge-red';
         badge.textContent = '未检测到 agy';
@@ -5505,10 +5507,34 @@ function renderAgyCliStatus() {
   if (!el) return;
   el.classList.toggle('ok', chAgyCliAccounts.length > 0);
   const rows = chAgyCliAccounts.map((a, i) => `<div class="oauth-account">
-    <div><span class="oauth-account-mail">${esc(a.email || a.account_id || '官方 agy 账号')}</span><span class="oauth-account-project mono">${esc(a.account_id || a.home || '')}</span></div>
-    <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+    <div style="min-width:0;flex:1">
+      <span class="oauth-account-mail">${esc(a.email || a.account_id || '官方 agy 账号')}</span>
+      <span class="oauth-account-project mono">${esc(a.account_id || a.home || '')}${a.proxy ? ` · 代理 ${esc(safeHostHint(a.proxy))}` : ''}</span>
+    </div>
+    <div style="display:flex;gap:4px;flex-shrink:0">
+      <button type="button" class="mini-btn" onclick="editAgyCliAccountProxy(${i})" title="为该账号绑定独立住宅/静态代理，降低多账号共 IP 风控">${a.proxy ? '改代理' : '设代理'}</button>
+      <button type="button" class="mini-btn" onclick="chAgyCliAccounts.splice(${i},1);renderAgyCliStatus();updateChannelFetchHint()">移除</button>
+    </div>
   </div>`).join('');
   el.innerHTML = rows || '<div><span class="oauth-dot"></span>尚未绑定官方 agy 账号</div>';
+}
+
+async function editAgyCliAccountProxy(idx) {
+  const acc = chAgyCliAccounts[idx];
+  if (!acc) return;
+  const label = acc.email || acc.account_id || '该账号';
+  const val = await uiPrompt(
+    '设置单账号独立代理',
+    `为「${label}」指定独立代理（推荐干净静态住宅/ISP 代理，留空则沿用渠道代理或直连）：`,
+    acc.proxy || '',
+    'http://user:pass@host:port 或 socks5://...'
+  );
+  if (val === null) return;
+  const trimmed = val.trim();
+  if (trimmed) acc.proxy = trimmed;
+  else delete acc.proxy;
+  renderAgyCliStatus();
+  showToast(trimmed ? '已设置单账号独立代理，保存渠道后生效' : '已清除该账号独立代理');
 }
 
 async function submitAgyCliCode() {

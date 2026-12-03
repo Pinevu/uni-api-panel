@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Semaphore};
 
 const ACP_INIT_TIMEOUT: Duration = Duration::from_secs(30);
 const ACP_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -15,6 +15,12 @@ const ACP_PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const ACP_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_RESIDENTS: usize = 2;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT: usize = 1;
+const DEFAULT_MIN_TURN_INTERVAL_MS: u64 = 1200;
+const QUOTA_CACHE_OK_TTL: Duration = Duration::from_secs(300);
+const QUOTA_CACHE_ERR_TTL: Duration = Duration::from_secs(180);
+const QUOTA_FORCE_DEBOUNCE: Duration = Duration::from_secs(10);
+const MODELS_CACHE_TTL: Duration = Duration::from_secs(600);
 const LOGIN_START_TIMEOUT: Duration = Duration::from_secs(45);
 const LOGIN_SUBMIT_TIMEOUT: Duration = Duration::from_secs(45);
 const LOGIN_SESSION_TTL: Duration = Duration::from_secs(5 * 60);
@@ -636,9 +642,55 @@ impl LoginSession {
 }
 
 #[derive(Clone)]
+struct CooldownEntry {
+    until: Instant,
+    consecutive: u32,
+}
+
+#[derive(Clone)]
+struct QuotaCacheEntry {
+    fetched_at: Instant,
+    result: Result<AgyQuotaReport, String>,
+}
+
+#[derive(Clone)]
+struct ModelsCacheEntry {
+    fetched_at: Instant,
+    models: Vec<String>,
+}
+
+struct InFlightGuard {
+    map: Arc<StdMutex<HashMap<String, usize>>>,
+    account_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            if let Some(count) = guard.get_mut(&self.account_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    guard.remove(&self.account_id);
+                }
+            }
+        }
+    }
+}
+
+type AccountSemaphoreMap = StdMutex<HashMap<String, Arc<Semaphore>>>;
+type QuotaCacheMap = StdMutex<HashMap<String, QuotaCacheEntry>>;
+type ModelsCacheMap = StdMutex<HashMap<String, ModelsCacheEntry>>;
+
+#[derive(Clone)]
 pub struct AgyCliManager {
     residents: Arc<Mutex<HashMap<String, Arc<AcpClient>>>>,
-    cooldowns: Arc<StdMutex<HashMap<String, Instant>>>,
+    cooldowns: Arc<StdMutex<HashMap<String, CooldownEntry>>>,
+    account_sems: Arc<AccountSemaphoreMap>,
+    last_turn_end: Arc<StdMutex<HashMap<String, Instant>>>,
+    in_flight_accounts: Arc<StdMutex<HashMap<String, usize>>>,
+    rr_cursor: Arc<AtomicUsize>,
+    quota_cache: Arc<QuotaCacheMap>,
+    models_cache: Arc<ModelsCacheMap>,
     login_sessions: Arc<StdMutex<HashMap<String, Arc<LoginSession>>>>,
     cached_version: Arc<StdMutex<Option<(PathBuf, String)>>>,
     reaper_started: Arc<AtomicBool>,
@@ -655,6 +707,12 @@ impl AgyCliManager {
         Self {
             residents: Arc::new(Mutex::new(HashMap::new())),
             cooldowns: Arc::new(StdMutex::new(HashMap::new())),
+            account_sems: Arc::new(StdMutex::new(HashMap::new())),
+            last_turn_end: Arc::new(StdMutex::new(HashMap::new())),
+            in_flight_accounts: Arc::new(StdMutex::new(HashMap::new())),
+            rr_cursor: Arc::new(AtomicUsize::new(0)),
+            quota_cache: Arc::new(StdMutex::new(HashMap::new())),
+            models_cache: Arc::new(StdMutex::new(HashMap::new())),
             login_sessions: Arc::new(StdMutex::new(HashMap::new())),
             cached_version: Arc::new(StdMutex::new(None)),
             reaper_started: Arc::new(AtomicBool::new(false)),
@@ -761,6 +819,8 @@ impl AgyCliManager {
             "active_residents": active_residents,
             "max_residents": max_residents(),
             "idle_timeout_secs": idle_timeout_secs(),
+            "max_concurrent_per_account": max_concurrent_per_account(),
+            "min_turn_interval_ms": min_turn_interval_ms(),
             "accounts": accounts,
         })
     }
@@ -983,28 +1043,52 @@ impl AgyCliManager {
             });
         }
         let now = Instant::now();
+        let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % enabled.len();
         let mut best_cooling: Option<(Duration, &AgyCliAccount)> = None;
+        let mut ready: Vec<&AgyCliAccount> = Vec::with_capacity(enabled.len());
+
         if let Ok(map) = self.cooldowns.lock() {
-            for acc in &enabled {
+            for offset in 0..enabled.len() {
+                let acc = enabled[(start + offset) % enabled.len()];
                 match map.get(&acc.account_id) {
-                    Some(until) if *until > now => {
-                        let rem = until.saturating_duration_since(now);
+                    Some(entry) if entry.until > now => {
+                        let rem = entry.until.saturating_duration_since(now);
                         if best_cooling.as_ref().is_none_or(|(d, _)| rem < *d) {
-                            best_cooling = Some((rem, *acc));
+                            best_cooling = Some((rem, acc));
                         }
                     }
-                    _ => return Ok((*acc).clone()),
+                    _ => ready.push(acc),
                 }
             }
         } else {
-            return Ok(enabled[0].clone());
+            return Ok(enabled[start].clone());
         }
+
+        if !ready.is_empty() {
+            // Prefer an idle account first to spread traffic evenly and avoid concurrent bursts.
+            if let Ok(inflight) = self.in_flight_accounts.lock() {
+                if let Some(idle) = ready
+                    .iter()
+                    .find(|acc| inflight.get(&acc.account_id).copied().unwrap_or(0) == 0)
+                {
+                    return Ok((*idle).clone());
+                }
+                if let Some(least_busy) = ready
+                    .iter()
+                    .min_by_key(|acc| inflight.get(&acc.account_id).copied().unwrap_or(0))
+                {
+                    return Ok((*least_busy).clone());
+                }
+            }
+            return Ok(ready[0].clone());
+        }
+
         let wait_secs = best_cooling
             .map(|(d, _)| d.as_secs().max(1))
             .unwrap_or(60);
         Err(AgyExecError {
             status: 429,
-            message: format!("所有原生 agy 账号均在冷却中，请 {wait_secs}s 后重试"),
+            message: format!("所有原生 agy 账号均在冷却保护中，请 {wait_secs}s 后重试"),
         })
     }
 
@@ -1015,13 +1099,60 @@ impl AgyCliManager {
     }
 
     pub fn mark_failure(&self, account_id: &str, status: u16) {
-        let duration = match status {
-            429 => Duration::from_secs(120),
-            401 | 403 => Duration::from_secs(300),
-            _ => return,
-        };
+        if !matches!(status, 401 | 403 | 429) {
+            return;
+        }
         if let Ok(mut map) = self.cooldowns.lock() {
-            map.insert(account_id.to_owned(), Instant::now() + duration);
+            let consecutive = map
+                .get(account_id)
+                .map(|e| e.consecutive.saturating_add(1))
+                .unwrap_or(1);
+            let secs = match status {
+                401 | 403 => 1800,
+                429 => match consecutive {
+                    1 => 180,
+                    2 => 600,
+                    _ => 1800,
+                },
+                _ => return,
+            };
+            map.insert(
+                account_id.to_owned(),
+                CooldownEntry {
+                    until: Instant::now() + Duration::from_secs(secs),
+                    consecutive,
+                },
+            );
+        }
+    }
+
+    fn account_semaphore(&self, account_id: &str) -> Arc<Semaphore> {
+        let cap = max_concurrent_per_account().max(1);
+        if let Ok(mut map) = self.account_sems.lock() {
+            return map
+                .entry(account_id.to_owned())
+                .or_insert_with(|| Arc::new(Semaphore::new(cap)))
+                .clone();
+        }
+        Arc::new(Semaphore::new(cap))
+    }
+
+    async fn wait_turn_pacing(&self, account_id: &str) {
+        let min_ms = min_turn_interval_ms();
+        if min_ms == 0 {
+            return;
+        }
+        let target_gap = Duration::from_millis(min_ms + random_jitter_ms(350));
+        let wait_for = self
+            .last_turn_end
+            .lock()
+            .ok()
+            .and_then(|map| map.get(account_id).copied())
+            .and_then(|last| target_gap.checked_sub(Instant::now().saturating_duration_since(last)));
+        if let Some(delay) = wait_for {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
         }
     }
 
@@ -1065,7 +1196,7 @@ impl AgyCliManager {
             old.shutdown();
         }
 
-        let workdir = safe_workdir();
+        let workdir = account_workdir(home);
         let client = AcpClient::start(&binary, home, &workdir, proxy).await?;
         let mut map = self.residents.lock().await;
         map.insert(key, client.clone());
@@ -1087,7 +1218,7 @@ impl AgyCliManager {
         }
         for acc in candidates {
             let proxy = acc.proxy.as_deref().or(default_proxy);
-            match self.fetch_models_for_home(&acc.home, proxy).await {
+            match self.fetch_models_for_home(&acc.account_id, &acc.home, proxy).await {
                 Ok(models) if !models.is_empty() => return Ok(models),
                 Ok(_) => last_err = "agy 未返回任何可用模型".into(),
                 Err(err) => last_err = err,
@@ -1098,14 +1229,45 @@ impl AgyCliManager {
 
     async fn fetch_models_for_home(
         &self,
+        account_id: &str,
         home: &Path,
         proxy: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        // Primary: query live resident `agy acp` session/new availableModels.
+        // 1. Return recent cached model list (10 min TTL) to avoid unnecessary upstream probes.
+        if let Ok(cache) = self.models_cache.lock() {
+            if let Some(entry) = cache.get(account_id) {
+                if Instant::now().saturating_duration_since(entry.fetched_at) < MODELS_CACHE_TTL
+                    && !entry.models.is_empty()
+                {
+                    return Ok(entry.models.clone());
+                }
+            }
+        }
+
+        // 2. Reuse cached models from an already-live resident `agy acp` without churning sessions.
         if let Ok(client) = self.acquire_acp(home, proxy).await {
+            let cached_from_client = client
+                .models
+                .lock()
+                .ok()
+                .map(|g| g.ordered_models())
+                .unwrap_or_default();
+            if !cached_from_client.is_empty() {
+                if let Ok(mut cache) = self.models_cache.lock() {
+                    cache.insert(
+                        account_id.to_owned(),
+                        ModelsCacheEntry {
+                            fetched_at: Instant::now(),
+                            models: cached_from_client.clone(),
+                        },
+                    );
+                }
+                return Ok(cached_from_client);
+            }
+
             client.in_flight.fetch_add(1, Ordering::AcqRel);
             client.touch();
-            let workdir = safe_workdir();
+            let workdir = account_workdir(home);
             let res = client.new_session(&workdir).await;
             let models = match res {
                 Ok((session_id, set)) => {
@@ -1116,14 +1278,23 @@ impl AgyCliManager {
             };
             client.in_flight.fetch_sub(1, Ordering::AcqRel);
             if !models.is_empty() {
+                if let Ok(mut cache) = self.models_cache.lock() {
+                    cache.insert(
+                        account_id.to_owned(),
+                        ModelsCacheEntry {
+                            fetched_at: Instant::now(),
+                            models: models.clone(),
+                        },
+                    );
+                }
                 return Ok(models);
             }
         }
 
-        // Fallback: invoke `agy models` directly.
+        // 3. Fallback: invoke `agy models` directly.
         let binary = resolve_binary_path()
             .ok_or_else(|| "服务器未安装官方 agy CLI".to_owned())?;
-        let workdir = safe_workdir();
+        let workdir = account_workdir(home);
         let _ = tokio::fs::create_dir_all(&workdir).await;
         let mut cmd = Command::new(&binary);
         cmd.arg("models")
@@ -1144,6 +1315,15 @@ impl AgyCliManager {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let models = parse_agy_models_cli_output(&stdout);
         if !models.is_empty() {
+            if let Ok(mut cache) = self.models_cache.lock() {
+                cache.insert(
+                    account_id.to_owned(),
+                    ModelsCacheEntry {
+                        fetched_at: Instant::now(),
+                        models: models.clone(),
+                    },
+                );
+            }
             return Ok(models);
         }
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -1158,13 +1338,62 @@ impl AgyCliManager {
         &self,
         account: &AgyCliAccount,
         default_proxy: Option<&str>,
+        force: bool,
     ) -> Result<AgyQuotaReport, String> {
         if !account_signed_in(&account.home) {
             return Err("该 agy 账号尚未登录或凭据不存在".into());
         }
+        if let Ok(cache) = self.quota_cache.lock() {
+            if let Some(entry) = cache.get(&account.account_id) {
+                let age = Instant::now().saturating_duration_since(entry.fetched_at);
+                let ttl = if force {
+                    QUOTA_FORCE_DEBOUNCE
+                } else if entry.result.is_ok() {
+                    QUOTA_CACHE_OK_TTL
+                } else {
+                    QUOTA_CACHE_ERR_TTL
+                };
+                if age < ttl {
+                    return entry.result.clone();
+                }
+            }
+        }
+
+        let res = self.fetch_quota_live(account, default_proxy).await;
+        match &res {
+            Ok(_) => self.mark_success(&account.account_id),
+            Err(err) => {
+                let lower = err.to_ascii_lowercase();
+                if lower.contains("eligibility")
+                    || lower.contains("verify your account")
+                    || lower.contains("not eligible")
+                    || lower.contains("unauthenticated")
+                    || lower.contains("not logged in")
+                {
+                    self.mark_failure(&account.account_id, 403);
+                }
+            }
+        }
+        if let Ok(mut cache) = self.quota_cache.lock() {
+            cache.insert(
+                account.account_id.clone(),
+                QuotaCacheEntry {
+                    fetched_at: Instant::now(),
+                    result: res.clone(),
+                },
+            );
+        }
+        res
+    }
+
+    async fn fetch_quota_live(
+        &self,
+        account: &AgyCliAccount,
+        default_proxy: Option<&str>,
+    ) -> Result<AgyQuotaReport, String> {
         let binary = resolve_binary_path()
             .ok_or_else(|| "服务器未安装官方 agy CLI".to_owned())?;
-        let workdir = safe_workdir();
+        let workdir = account_workdir(&account.home);
         let _ = tokio::fs::create_dir_all(&workdir).await;
         let proxy = account.proxy.as_deref().or(default_proxy);
 
@@ -1236,8 +1465,8 @@ impl AgyCliManager {
         })
     }
 
-    /// Execute one chat turn over a resident `agy acp` process, streaming text deltas
-    /// through `delta_tx` and returning the final result.
+    /// Execute one chat turn over a resident `agy acp` process with per-account
+    /// serialization and gentle pacing, streaming text deltas through `delta_tx`.
     pub async fn run_turn(
         &self,
         account: &AgyCliAccount,
@@ -1245,27 +1474,47 @@ impl AgyCliManager {
         req: AgyTurnRequest,
         delta_tx: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<AgyChatResult, AgyExecError> {
+        if let Ok(mut map) = self.in_flight_accounts.lock() {
+            *map.entry(account.account_id.clone()).or_insert(0) += 1;
+        }
+        let _inflight_guard = InFlightGuard {
+            map: self.in_flight_accounts.clone(),
+            account_id: account.account_id.clone(),
+        };
+
+        let sem = self.account_semaphore(&account.account_id);
+        let _permit = sem.acquire_owned().await.map_err(|_| AgyExecError {
+            status: 503,
+            message: "账号并发信号量已关闭".into(),
+        })?;
+        self.wait_turn_pacing(&account.account_id).await;
+
         let proxy = account.proxy.as_deref().or(default_proxy);
         let client = self.acquire_acp(&account.home, proxy).await?;
         client.in_flight.fetch_add(1, Ordering::AcqRel);
         client.touch();
 
-        let result = run_turn_inner(&client, req, delta_tx.as_ref()).await;
+        let workdir = account_workdir(&account.home);
+        let result = run_turn_inner(&client, &workdir, req, delta_tx.as_ref()).await;
 
         client.touch();
         client.in_flight.fetch_sub(1, Ordering::AcqRel);
+        if let Ok(mut map) = self.last_turn_end.lock() {
+            map.insert(account.account_id.clone(), Instant::now());
+        }
         result
     }
 }
 
 async fn run_turn_inner(
     client: &Arc<AcpClient>,
+    workdir: &Path,
     req: AgyTurnRequest,
     delta_tx: Option<&mpsc::UnboundedSender<String>>,
 ) -> Result<AgyChatResult, AgyExecError> {
-    let workdir = safe_workdir();
+    let _ = tokio::fs::create_dir_all(workdir).await;
     let (session_id, model_set) = client
-        .new_session(&workdir)
+        .new_session(workdir)
         .await
         .map_err(|err| client.classify_rpc_error(err))?;
 
@@ -1556,17 +1805,8 @@ pub fn accounts_dir() -> PathBuf {
     PathBuf::from("data").join("agy-accounts")
 }
 
-pub fn safe_workdir() -> PathBuf {
-    if let Ok(dir) = std::env::var("AGY_WORKDIR") {
-        let trimmed = dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    accounts_dir()
-        .parent()
-        .map(|p| p.join("agy-workdir"))
-        .unwrap_or_else(|| std::env::temp_dir().join("uni-api-agy-workdir"))
+fn account_workdir(home: &Path) -> PathBuf {
+    home.join("workspace")
 }
 
 fn max_residents() -> usize {
@@ -1583,6 +1823,33 @@ fn idle_timeout_secs() -> u64 {
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v >= 30)
         .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS)
+}
+
+fn max_concurrent_per_account() -> usize {
+    std::env::var("AGY_MAX_CONCURRENT_PER_ACCOUNT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_PER_ACCOUNT)
+}
+
+fn min_turn_interval_ms() -> u64 {
+    std::env::var("AGY_MIN_TURN_INTERVAL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MIN_TURN_INTERVAL_MS)
+}
+
+fn random_jitter_ms(max_ms: u64) -> u64 {
+    use ring::rand::{SecureRandom, SystemRandom};
+    if max_ms == 0 {
+        return 0;
+    }
+    let mut buf = [0u8; 2];
+    if SystemRandom::new().fill(&mut buf).is_err() {
+        return 0;
+    }
+    u64::from(u16::from_le_bytes(buf)) % max_ms
 }
 
 fn resolve_safe_account_home(account_id: &str) -> Option<PathBuf> {
@@ -1716,10 +1983,12 @@ async fn detect_agy_version(binary: &Path) -> Option<String> {
 fn apply_account_env(cmd: &mut Command, home: &Path, proxy: Option<&str>) {
     cmd.env("HOME", home)
         .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local").join("share"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("DBUS_SESSION_BUS_ADDRESS", "/dev/null")
         .env("DISPLAY", "")
-        .env("WAYLAND_DISPLAY", "")
-        .env("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 22");
+        .env("WAYLAND_DISPLAY", "");
     if let Some(p) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.env("HTTPS_PROXY", p)
             .env("HTTP_PROXY", p)
@@ -1822,6 +2091,9 @@ fn spawn_agy_login_pty(
         .stderr(std::process::Stdio::from(slave_err))
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local").join("share"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("BROWSER", browser_script)
         .env("DISPLAY", "")
         .env("WAYLAND_DISPLAY", "")
@@ -2316,6 +2588,19 @@ fn classify_agy_error_text(code: i64, message: &str) -> AgyExecError {
             message: message.to_owned(),
         };
     }
+    if lower.contains("eligibility")
+        || lower.contains("verify your account")
+        || lower.contains("not eligible")
+        || lower.contains("permission_denied")
+        || lower.contains("suspended")
+        || lower.contains("disabled")
+        || lower.contains("403")
+    {
+        return AgyExecError {
+            status: 403,
+            message: message.to_owned(),
+        };
+    }
     if lower.contains("unauthenticated")
         || lower.contains("unauthorized")
         || lower.contains("not logged in")
@@ -2351,8 +2636,6 @@ pub struct PreparedAgyPrompt {
     pub include_usage: bool,
 }
 
-const BRIDGE_POLICY: &str = "You have no filesystem, shell, network, or editor tools for this request: do not read files, run commands, or inspect the environment. Answer from the conversation text alone, and never leave the reply empty.\n\n";
-
 pub fn prepare_prompt_from_chat(payload: &Value) -> Result<PreparedAgyPrompt, String> {
     let messages = payload
         .get("messages")
@@ -2381,44 +2664,64 @@ pub fn prepare_prompt_from_chat(payload: &Value) -> Result<PreparedAgyPrompt, St
         .map(str::to_owned);
 
     let mut prompt = String::new();
-    prompt.push_str(BRIDGE_POLICY);
     let declared_tools = append_tool_instructions(&mut prompt, &tools);
 
     let mut attachments: Vec<Value> = Vec::new();
-    for (idx, msg) in messages.iter().enumerate() {
-        let role = msg
+    let is_simple_single_user = tools.is_empty()
+        && messages.len() == 1
+        && messages[0]
             .get("role")
             .and_then(Value::as_str)
             .unwrap_or("user")
             .trim()
-            .to_ascii_lowercase();
-        let text = extract_content_and_images(msg.get("content"), &mut attachments);
-        prompt.push_str(&format!("--- message {} role={role}", idx + 1));
-        if let Some(name) = msg.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            prompt.push_str(&format!(" name={name}"));
-        }
-        if let Some(tcid) = msg
-            .get("tool_call_id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            prompt.push_str(&format!(" tool_call_id={tcid}"));
-        }
-        prompt.push_str(" ---\n");
-        if !text.is_empty() {
-            prompt.push_str(&text);
-            if !text.ends_with('\n') {
-                prompt.push('\n');
-            }
-        }
-        if let Some(tcs) = msg
+            .eq_ignore_ascii_case("user")
+        && messages[0]
             .get("tool_calls")
             .and_then(Value::as_array)
-            .filter(|a| !a.is_empty())
-        {
-            prompt.push_str("Prior assistant tool calls:\n");
-            prompt.push_str(&serde_json::to_string(tcs).unwrap_or_default());
-            prompt.push('\n');
+            .is_none_or(Vec::is_empty);
+
+    if is_simple_single_user {
+        let text = extract_content_and_images(messages[0].get("content"), &mut attachments);
+        prompt.push_str(&text);
+    } else {
+        for (idx, msg) in messages.iter().enumerate() {
+            let role = msg
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .trim()
+                .to_ascii_lowercase();
+            let text = extract_content_and_images(msg.get("content"), &mut attachments);
+            if idx > 0 {
+                prompt.push('\n');
+            }
+            prompt.push_str(&format!("[{role}"));
+            if let Some(name) = msg.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                prompt.push_str(&format!(" name={name}"));
+            }
+            if let Some(tcid) = msg
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                prompt.push_str(&format!(" tool_call_id={tcid}"));
+            }
+            prompt.push_str("]\n");
+            if !text.is_empty() {
+                prompt.push_str(&text);
+                if !text.ends_with('\n') {
+                    prompt.push('\n');
+                }
+            }
+            if let Some(tcs) = msg
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+            {
+                prompt.push_str("Prior assistant tool calls:\n");
+                prompt.push_str(&serde_json::to_string(tcs).unwrap_or_default());
+                prompt.push('\n');
+            }
         }
     }
 
@@ -2463,28 +2766,45 @@ pub fn prepare_prompt_from_anthropic(payload: &Value) -> Result<PreparedAgyPromp
         });
 
     let mut prompt = String::new();
-    prompt.push_str(BRIDGE_POLICY);
     let declared_tools = append_tool_instructions(&mut prompt, &tools);
 
     let mut attachments = Vec::new();
+    let has_system = payload.get("system").is_some_and(|s| !s.is_null());
     if let Some(sys) = payload.get("system") {
         let sys_text = extract_content_and_images(Some(sys), &mut attachments);
         if !sys_text.is_empty() {
-            prompt.push_str("--- system ---\n");
+            prompt.push_str("[system]\n");
             prompt.push_str(&sys_text);
             if !sys_text.ends_with('\n') {
                 prompt.push('\n');
             }
+            prompt.push('\n');
         }
     }
-    for (idx, msg) in messages.iter().enumerate() {
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
-        let text = extract_content_and_images(msg.get("content"), &mut attachments);
-        prompt.push_str(&format!("--- message {} role={role} ---\n", idx + 1));
-        if !text.is_empty() {
-            prompt.push_str(&text);
-            if !text.ends_with('\n') {
+    let is_simple_single_user = tools.is_empty()
+        && !has_system
+        && messages.len() == 1
+        && messages[0]
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+            .eq_ignore_ascii_case("user");
+    if is_simple_single_user {
+        let text = extract_content_and_images(messages[0].get("content"), &mut attachments);
+        prompt.push_str(&text);
+    } else {
+        for (idx, msg) in messages.iter().enumerate() {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+            let text = extract_content_and_images(msg.get("content"), &mut attachments);
+            if idx > 0 {
                 prompt.push('\n');
+            }
+            prompt.push_str(&format!("[{role}]\n"));
+            if !text.is_empty() {
+                prompt.push_str(&text);
+                if !text.ends_with('\n') {
+                    prompt.push('\n');
+                }
             }
         }
     }
@@ -2518,40 +2838,66 @@ pub fn prepare_prompt_from_responses(payload: &Value) -> Result<PreparedAgyPromp
         .map(str::to_owned);
 
     let mut prompt = String::new();
-    prompt.push_str(BRIDGE_POLICY);
     let declared_tools = append_tool_instructions(&mut prompt, &tools);
     let mut attachments = Vec::new();
 
+    let has_instructions = payload
+        .get("instructions")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
     if let Some(inst) = payload
         .get("instructions")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
     {
-        prompt.push_str("--- instructions ---\n");
+        prompt.push_str("[instructions]\n");
         prompt.push_str(inst);
-        prompt.push('\n');
+        prompt.push_str("\n\n");
     }
     match payload.get("input") {
         Some(Value::String(s)) => {
-            prompt.push_str("--- user ---\n");
-            prompt.push_str(s);
-            prompt.push('\n');
+            if tools.is_empty() && !has_instructions {
+                prompt.push_str(s);
+            } else {
+                prompt.push_str("[user]\n");
+                prompt.push_str(s);
+                prompt.push('\n');
+            }
         }
         Some(Value::Array(items)) => {
-            for (idx, item) in items.iter().enumerate() {
-                let role = item
+            let is_simple_single_user = tools.is_empty()
+                && !has_instructions
+                && items.len() == 1
+                && items[0]
                     .get("role")
                     .and_then(Value::as_str)
-                    .unwrap_or("user");
+                    .unwrap_or("user")
+                    .eq_ignore_ascii_case("user");
+            if is_simple_single_user {
                 let text = extract_content_and_images(
-                    item.get("content").or(Some(item)),
+                    items[0].get("content").or(Some(&items[0])),
                     &mut attachments,
                 );
-                prompt.push_str(&format!("--- message {} role={role} ---\n", idx + 1));
-                if !text.is_empty() {
-                    prompt.push_str(&text);
-                    if !text.ends_with('\n') {
+                prompt.push_str(&text);
+            } else {
+                for (idx, item) in items.iter().enumerate() {
+                    let role = item
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user");
+                    let text = extract_content_and_images(
+                        item.get("content").or(Some(item)),
+                        &mut attachments,
+                    );
+                    if idx > 0 {
                         prompt.push('\n');
+                    }
+                    prompt.push_str(&format!("[{role}]\n"));
+                    if !text.is_empty() {
+                        prompt.push_str(&text);
+                        if !text.ends_with('\n') {
+                            prompt.push('\n');
+                        }
                     }
                 }
             }
@@ -2861,5 +3207,49 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "get_weather");
         assert_eq!(calls[0].arguments, "{\"city\":\"Tokyo\"}");
+    }
+
+    #[test]
+    fn natural_single_turn_prompt_and_eligibility_circuit_breaker() {
+        let chat = json!({
+            "messages": [{"role": "user", "content": "你好，介绍一下你自己"}]
+        });
+        let prep = prepare_prompt_from_chat(&chat).unwrap();
+        assert_eq!(
+            prep.blocks[0].get("text").and_then(Value::as_str),
+            Some("你好，介绍一下你自己")
+        );
+
+        let err = classify_agy_error_text(
+            -32000,
+            "Eligibility check failed: Your current account is not eligible for Antigravity.",
+        );
+        assert_eq!(err.status, 403);
+
+        let mgr = AgyCliManager::new();
+        mgr.mark_failure("acct-1", 429);
+        let first_wait = mgr
+            .cooldowns
+            .lock()
+            .unwrap()
+            .get("acct-1")
+            .unwrap()
+            .until
+            .saturating_duration_since(Instant::now())
+            .as_secs();
+        assert!((170..=185).contains(&first_wait));
+        mgr.mark_failure("acct-1", 429);
+        let second_wait = mgr
+            .cooldowns
+            .lock()
+            .unwrap()
+            .get("acct-1")
+            .unwrap()
+            .until
+            .saturating_duration_since(Instant::now())
+            .as_secs();
+        assert!((590..=605).contains(&second_wait));
+        mgr.mark_success("acct-1");
+        assert!(!mgr.cooldowns.lock().unwrap().contains_key("acct-1"));
     }
 }

@@ -413,6 +413,10 @@ async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<B
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned);
+            let force = params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if let Some(list) = params.get("accounts").and_then(Value::as_array) {
                 let accounts = crate::agy_cli::accounts_from_json_array(list);
                 let mut tasks = Vec::new();
@@ -425,7 +429,7 @@ async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<B
                         } else {
                             acc.email.clone()
                         };
-                        match mgr.fetch_quota(&acc, default_proxy.as_deref()).await {
+                        match mgr.fetch_quota(&acc, default_proxy.as_deref(), force).await {
                             Ok(report) => {
                                 let mut value = agy_cli_quota_report_json(&report);
                                 value["email"] = json!(email);
@@ -450,7 +454,7 @@ async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<B
             let Some(acc) = accounts.first() else {
                 return json_error(StatusCode::BAD_REQUEST, "account_id or home is required");
             };
-            match state.agy_cli.fetch_quota(acc, proxy.as_deref()).await {
+            match state.agy_cli.fetch_quota(acc, proxy.as_deref(), force).await {
                 Ok(report) => json_response(StatusCode::OK, agy_cli_quota_report_json(&report)),
                 Err(error) => json_error(StatusCode::BAD_GATEWAY, &error),
             }
