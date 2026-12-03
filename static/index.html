@@ -1280,10 +1280,19 @@ html[data-theme="dark"] .btn-dark {
 .data-table tbody tr.clickable:hover { background: var(--bg-subtle); }
 
 .logs-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 156px 176px;
   gap: 8px;
   margin-bottom: 14px;
+}
+.logs-filter-bar .search-wrap { min-width: 0; }
+.logs-filter-bar .filter-select {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
 }
 
 .logs-mobile-list { display: none; flex-direction: column; gap: 10px; }
@@ -1681,7 +1690,7 @@ html[data-theme="dark"] .btn-dark {
 .modal.modal-sm { max-width: 420px; }
 
 .modal-header {
-  padding: 16px 20px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--border-light);
   display: flex;
   align-items: center;
@@ -1689,15 +1698,15 @@ html[data-theme="dark"] .btn-dark {
   gap: 12px;
   flex-shrink: 0;
 }
-.modal-title { font-size: 16px; font-weight: 700; color: var(--text-primary); }
+.modal-title { font-size: 15.5px; font-weight: 700; color: var(--text-primary); }
 .modal-close {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: none;
   background: var(--bg-subtle);
   color: var(--text-secondary);
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
@@ -1708,14 +1717,14 @@ html[data-theme="dark"] .btn-dark {
 .modal-close:hover { background: var(--bg-subtle-hover); color: var(--text-primary); }
 
 .modal-body {
-  padding: 16px 20px;
+  padding: 14px 18px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
 }
 
 .modal-footer {
-  padding: 12px 20px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border-light);
   background: var(--bg-elevated);
   display: flex;
@@ -1726,45 +1735,115 @@ html[data-theme="dark"] .btn-dark {
 }
 
 /* Forms inside modals */
-.form-group { margin-bottom: 14px; }
+.form-group { margin-bottom: 12px; }
 .form-group:last-child { margin-bottom: 0; }
 .form-label {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
-.form-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 5px; line-height: 1.45; }
+.form-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; line-height: 1.45; }
 
 .modal-input {
   width: 100%;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 13px;
+  line-height: 1.4;
   transition: var(--transition);
+}
+.modal-input.mono { font-size: 12.5px; }
+.modal-input::placeholder {
+  color: var(--text-muted);
+  font-size: 12px;
+  opacity: 0.78;
 }
 .modal-input:focus {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 3px var(--primary-light);
   outline: none;
 }
-textarea.modal-input { resize: vertical; min-height: 76px; line-height: 1.5; }
+textarea.modal-input {
+  height: auto;
+  padding: 9px 12px;
+  resize: vertical;
+  min-height: 72px;
+  line-height: 1.5;
+}
+.input-eye-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.input-eye-wrap .modal-input { padding-right: 38px; }
+.input-eye-btn {
+  position: absolute;
+  right: 5px;
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.input-eye-btn:hover { background: var(--bg-subtle); color: var(--text-primary); }
+
+/* Channel Modal Section Cards */
+.ch-section-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 12px 13px;
+  margin-bottom: 12px;
+}
+.ch-section-card:last-child { margin-bottom: 0; }
+.ch-adv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.ch-adv-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+.ch-adv-title { font-size: 12.5px; font-weight: 700; color: var(--text-primary); }
+.ch-adv-summary { font-size: 11px; color: var(--text-muted); }
+.ch-adv-toggle { font-size: 12px; font-weight: 600; color: var(--primary); flex-shrink: 0; }
+.ch-adv-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
 
 /* Channel Type Picker */
-.ch-type-list { display: flex; flex-direction: column; gap: 10px; }
+.ch-type-list { display: flex; flex-direction: column; gap: 9px; }
 .ch-type-item {
   width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 13px 14px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg-card);
@@ -1772,7 +1851,7 @@ textarea.modal-input { resize: vertical; min-height: 76px; line-height: 1.5; }
   cursor: pointer;
   transition: var(--transition);
 }
-.ch-type-item:hover { border-color: var(--border-focus); background: var(--bg-subtle); }
+.ch-type-item:hover { border-color: var(--border-focus); background: var(--bg-subtle); transform: translateY(-1px); }
 .ch-type-icon {
   width: 38px;
   height: 38px;
@@ -1781,12 +1860,14 @@ textarea.modal-input { resize: vertical; min-height: 76px; line-height: 1.5; }
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border);
   background: var(--bg-subtle);
 }
-.ch-type-icon svg { width: 20px; height: 20px; }
-.ch-type-name { display: block; font-size: 14px; font-weight: 700; color: var(--text-primary); }
-.ch-type-desc { display: block; font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.ch-type-icon.openai { color: #10a37f; background: rgba(16, 163, 127, 0.12); }
+.ch-type-icon.antigravity { color: #3b82f6; background: rgba(59, 130, 246, 0.12); }
+.ch-type-icon.codex { color: #8b5cf6; background: rgba(139, 92, 246, 0.12); }
+.ch-type-icon svg { width: 19px; height: 19px; }
+.ch-type-name { display: block; font-size: 13.5px; font-weight: 700; color: var(--text-primary); }
+.ch-type-desc { display: block; font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
 .ch-type-arrow { margin-left: auto; color: var(--text-muted); font-size: 18px; }
 
 /* OAuth Card */
@@ -1889,21 +1970,48 @@ textarea.modal-input { resize: vertical; min-height: 76px; line-height: 1.5; }
 .oauth-account-mail { display: block; font-size: 12px; font-weight: 600; color: var(--text-primary); }
 .oauth-account-project { display: block; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
 
-/* Option Row & Toggle Switch */
+/* Option Row & Native-Style Toggle Switch */
 .opt-row {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-light);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   cursor: pointer;
 }
+.opt-row input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 38px;
+  height: 22px;
+  border-radius: 99px;
+  background: var(--border);
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.2s ease;
+  border: none;
+}
+.opt-row input[type="checkbox"]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 0.2s ease;
+}
+.opt-row input[type="checkbox"]:checked { background: var(--primary-solid); }
+.opt-row input[type="checkbox"]:checked::after { transform: translateX(16px); }
 .opt-row-text { flex: 1; min-width: 0; }
-.opt-row-title { display: block; font-size: 13px; font-weight: 600; color: var(--text-primary); }
-.opt-row-sub { display: block; font-size: 11.5px; color: var(--text-muted); }
+.opt-row-title { display: block; font-size: 12.5px; font-weight: 700; color: var(--text-primary); }
+.opt-row-sub { display: block; font-size: 11px; color: var(--text-muted); margin-top: 1px; line-height: 1.35; }
 
 .switch-btn {
   position: relative;
@@ -1936,24 +2044,45 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
 }
-.models-toolbar-left { display: flex; align-items: center; gap: 6px; }
-.models-toolbar-actions { display: flex; flex-wrap: wrap; gap: 5px; }
-.models-status { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
+.models-toolbar-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.models-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+.chip-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.chip-action-btn:hover { border-color: var(--border-focus); color: var(--primary); background: var(--primary-light); }
+.models-status { font-size: 11.5px; color: var(--text-muted); margin-bottom: 8px; }
 
 .chips-container {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 220px;
+  max-height: 200px;
   overflow-y: auto;
-  padding: 10px;
-  background: var(--bg-subtle);
+  padding: 9px;
+  background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   margin-top: 8px;
 }
 
@@ -2224,12 +2353,17 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   .btn-xs, .mini-btn { height: 30px; }
   .ch-cat-tab { padding: 0 11px; height: 34px; font-size: 12.5px; }
   .search-input { font-size: 13px; }
-  .modal-input { font-size: 13.5px; }
+  .modal-input { font-size: 13px; }
+  .modal-input.mono { font-size: 12.5px; }
+}
+
+@media (max-width: 640px) {
+  .logs-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .logs-filter-bar .search-wrap { grid-column: 1 / -1; }
+  .logs-filter-bar .filter-select { height: 36px; }
 }
 
 @media (max-width: 560px) {
-  .logs-filter-bar .search-wrap { flex: 1 1 100%; }
-  .logs-filter-bar .filter-select { flex: 1 1 calc(50% - 4px); }
   .donut-layout { flex-direction: column; align-items: stretch; }
   .donut-box { margin: 0 auto; width: 170px; height: 170px; }
   .rt-banner-grid { gap: 6px; }
@@ -2440,11 +2574,11 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
     </select>
     <select class="filter-select" id="logEndpointSelect" onchange="logsOffset=0;loadLogs()" aria-label="筛选端点">
       <option value="">全部端点</option>
-      <option value="/v1/chat/completions">/v1/chat/completions</option>
-      <option value="/v1/responses">/v1/responses</option>
-      <option value="/v1/messages">/v1/messages</option>
-      <option value="/v1/embeddings">/v1/embeddings</option>
-      <option value="/v1/images/generations">/v1/images/generations</option>
+      <option value="/v1/chat/completions">Chat Completions</option>
+      <option value="/v1/responses">Responses API</option>
+      <option value="/v1/messages">Anthropic Messages</option>
+      <option value="/v1/embeddings">Embeddings</option>
+      <option value="/v1/images/generations">Image Generations</option>
     </select>
   </div>
 
@@ -2636,7 +2770,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
     <div class="modal-body">
       <div class="ch-type-list">
         <button class="ch-type-item" type="button" onclick="pickChannelType('openai')">
-          <span class="ch-type-icon" style="color:#10a37f">
+          <span class="ch-type-icon openai">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.3 9.8a5.6 5.6 0 0 0-.5-4.6 5.7 5.7 0 0 0-6.1-2.7A5.6 5.6 0 0 0 10.4 1a5.7 5.7 0 0 0-5.4 3.9 5.6 5.6 0 0 0-3.7 2.7 5.7 5.7 0 0 0 .7 6.6 5.6 5.6 0 0 0 .5 4.6 5.7 5.7 0 0 0 6.1 2.7 5.6 5.6 0 0 0 4.3 1.5 5.7 5.7 0 0 0 5.4-3.9 5.6 5.6 0 0 0 3.7-2.7 5.7 5.7 0 0 0-.7-6.6Zm-9.1 12.5a4.2 4.2 0 0 1-2.7-1l.1-.1 4.5-2.6a.7.7 0 0 0 .4-.6v-6.4l1.9 1.1v5.3a4.3 4.3 0 0 1-4.2 4.3Zm-9.1-3.9a4.2 4.2 0 0 1-.5-2.8l.1.1 4.5 2.6a.7.7 0 0 0 .7 0l5.5-3.2v2.2l-4.6 2.7a4.3 4.3 0 0 1-5.7-1.6Zm-1.2-9.9a4.2 4.2 0 0 1 2.2-1.8v5.4a.7.7 0 0 0 .3.6l5.5 3.2-1.9 1.1-4.6-2.6a4.3 4.3 0 0 1-1.5-5.9Zm15.8 3.7-5.5-3.2 1.9-1.1 4.6 2.7a4.2 4.2 0 0 1-.6 7.6v-5.4a.7.7 0 0 0-.4-.6Zm1.9-2.9-.1-.1-4.5-2.6a.7.7 0 0 0-.7 0L9 10.8V8.6l4.6-2.7a4.3 4.3 0 0 1 6.2 4.4ZM8 12.9l-1.9-1.1V6.5a4.3 4.3 0 0 1 7-3.3l-.1.1-4.5 2.6a.7.7 0 0 0-.4.6v6.4Zm1-2.2 2.5-1.4 2.5 1.4v2.9L11.5 14l-2.5-1.4v-2.9Z"/></svg>
           </span>
           <span>
@@ -2646,7 +2780,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           <span class="ch-type-arrow">›</span>
         </button>
         <button class="ch-type-item" type="button" onclick="pickChannelType('antigravity')">
-          <span class="ch-type-icon" style="color:#4285f4">
+          <span class="ch-type-icon antigravity">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h20"/><path d="M5 20l6-14 4.5 10"/><path d="M12.5 16h5"/></svg>
           </span>
           <span>
@@ -2656,7 +2790,7 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
           <span class="ch-type-arrow">›</span>
         </button>
         <button class="ch-type-item" type="button" onclick="pickChannelType('codex')">
-          <span class="ch-type-icon" style="color:#8b5cf6">
+          <span class="ch-type-icon codex">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8.01" y2="16"/><line x1="16" y1="16" x2="16.01" y2="16"/></svg>
           </span>
           <span>
@@ -2681,26 +2815,25 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label class="form-label" for="chName">渠道标识 / 名称</label>
-        <input class="modal-input" id="chName" placeholder="例: openai-main 或 grok2api">
+        <label class="form-label" for="chName">渠道名称</label>
+        <input class="modal-input" id="chName" placeholder="例: openai-main 或 grok build">
       </div>
 
-      <div class="form-group" id="chProxyGroup">
-        <label class="form-label" for="chProxy">代理出口（可选）</label>
-        <input class="modal-input mono" id="chProxy" placeholder="socks5://user:pass@host:port 或 http://host:port">
-        <div class="form-hint">该渠道的上游推理、模型拉取与 OAuth 刷新均走此代理；留空直连。</div>
-      </div>
+      <input type="hidden" id="chAuthMode" value="apikey">
 
       <div class="form-group" id="chUrlGroup">
         <label class="form-label" for="chUrl">API Base URL</label>
         <input class="modal-input mono" id="chUrl" placeholder="https://api.example.com/v1">
       </div>
 
-      <input type="hidden" id="chAuthMode" value="apikey">
-
       <div class="form-group" id="chApiKeyGroup">
         <label class="form-label" for="chKey">API Key / Token</label>
-        <input class="modal-input mono" id="chKey" type="text" placeholder="sk-... 或留空">
+        <div class="input-eye-wrap">
+          <input class="modal-input mono" id="chKey" type="password" autocomplete="off" placeholder="sk-... 或多个 Key 用逗号分隔">
+          <button class="input-eye-btn" id="chKeyEyeBtn" type="button" onclick="toggleChKeyVis()" aria-label="显示或隐藏密钥" title="显示/隐藏密钥">
+            <svg id="chKeyEyeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
       </div>
 
       <!-- Antigravity OAuth -->
@@ -2795,51 +2928,73 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
         </div>
       </div>
 
-      <div class="form-group" id="chHeadersGroup">
-        <label class="form-label" for="chHeaders">
-          <span>自定义请求头</span>
-          <span style="font-size:11px;color:var(--text-muted);font-weight:500">每行一个 Header-Name: value</span>
-        </label>
-        <textarea class="modal-input mono" id="chHeaders" rows="3" placeholder="例如：&#10;X-Provider-Route: fast&#10;X-Client-Version: 1.0"></textarea>
-      </div>
-
-      <label class="opt-row" for="chPromptCacheAffinity">
-        <input id="chPromptCacheAffinity" type="checkbox" onchange="syncPromptCacheControls()">
-        <span class="opt-row-text">
-          <span class="opt-row-title">Prompt Cache 亲和</span>
-          <span class="opt-row-sub">自动注入缓存键与保留期，提升前缀缓存命中率</span>
-        </span>
-        <select class="filter-select" id="chPromptCacheRetention" onclick="event.stopPropagation()" style="height:30px;font-size:12px">
-          <option value="">默认</option>
-          <option value="24h">24 小时</option>
-        </select>
-      </label>
-
-      <div class="form-group">
+      <!-- Models Card (Immediately visible!) -->
+      <div class="ch-section-card">
         <div class="models-toolbar">
           <div class="models-toolbar-left">
-            <span style="font-size:13px;font-weight:700">可用模型</span>
+            <span style="font-size:13px;font-weight:700;color:var(--text-primary)">可用模型</span>
             <span class="badge badge-purple" id="chSelectedCount">0/0</span>
             <span class="badge badge-blue" id="chAliasCount" style="display:none">0 别名</span>
           </div>
-          <div class="models-toolbar-actions">
-            <button class="mini-btn" id="chFetchBtn" type="button" onclick="fetchProviderModels()">拉取</button>
-            <button class="mini-btn" id="chRecommendBtn" type="button" onclick="fillCurrentRecommendModels()">推荐</button>
-            <button class="mini-btn" type="button" onclick="batchAddAliasPrefix()">前缀</button>
-            <button class="mini-btn" type="button" onclick="clearAllAliases()">清别名</button>
-            <button class="mini-btn" type="button" onclick="toggleAllChModels()">全选</button>
-            <button class="mini-btn" type="button" onclick="clearAllChModels()">清空</button>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button class="btn btn-primary btn-xs" id="chFetchBtn" type="button" onclick="fetchProviderModels()">拉取模型</button>
+            <button class="btn btn-outline btn-xs" id="chRecommendBtn" type="button" onclick="fillCurrentRecommendModels()">推荐</button>
           </div>
         </div>
-        <div class="models-status" id="chFetchStatus">填入 Base URL 后点击「拉取」</div>
-        <input class="modal-input mono" id="chSearchModel" placeholder="搜索模型或别名…" oninput="renderChChips()">
+        <div class="models-status" id="chFetchStatus">填入 Base URL 后点击「拉取模型」</div>
+        <div class="search-wrap" style="min-width:0">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input class="search-input mono" id="chSearchModel" style="height:34px;font-size:12.5px" placeholder="搜索模型或别名…" oninput="renderChChips()">
+        </div>
+        <div class="models-toolbar-actions">
+          <button class="chip-action-btn" type="button" onclick="toggleAllChModels()">全选</button>
+          <button class="chip-action-btn" type="button" onclick="clearAllChModels()">清空</button>
+          <button class="chip-action-btn" type="button" onclick="batchAddAliasPrefix()">加前缀</button>
+          <button class="chip-action-btn" type="button" onclick="clearAllAliases()">清别名</button>
+          <button class="chip-action-btn" type="button" id="chManualToggleBtn" onclick="toggleManualModelsBox()">手动编辑 ▾</button>
+        </div>
+        <div id="chManualWrap" style="display:none;margin-top:8px">
+          <textarea class="modal-input mono" id="chModelsManual" rows="4" placeholder="每行一个模型，别名格式：上游模型 -> 对外别名&#10;例如：grok-4.5 -> fast-grok" onblur="syncManualToChips()"></textarea>
+        </div>
         <div class="chips-container" id="chChipsList"></div>
       </div>
 
-      <div class="form-group">
-        <button type="button" class="mini-btn" onclick="toggleManualModelsBox()">批量粘贴 / 手动编辑模型 ▾</button>
-        <div id="chManualWrap" style="display:none;margin-top:8px">
-          <textarea class="modal-input mono" id="chModelsManual" rows="4" placeholder="每行一个模型，别名格式：上游模型 -> 对外别名 或 上游模型: 对外别名&#10;例如：deepseek/deepseek-r1:free&#10;grok-4.5 -> fast-grok" onblur="syncManualToChips()"></textarea>
+      <!-- Collapsible Advanced Options Card -->
+      <div class="ch-section-card">
+        <div class="ch-adv-head" role="button" tabindex="0" onclick="toggleChannelAdvanced()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleChannelAdvanced();}">
+          <div class="ch-adv-left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-muted);flex-shrink:0"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="ch-adv-title">高级选项</span>
+            <span class="ch-adv-summary" id="chAdvSummary"></span>
+          </div>
+          <span class="ch-adv-toggle" id="chAdvToggle">展开 ▾</span>
+        </div>
+        <div class="ch-adv-body" id="chAdvBody" style="display:none">
+          <label class="opt-row" for="chPromptCacheAffinity">
+            <input id="chPromptCacheAffinity" type="checkbox" onchange="syncPromptCacheControls();updateChannelAdvSummary()">
+            <span class="opt-row-text">
+              <span class="opt-row-title">Prompt Cache 亲和</span>
+              <span class="opt-row-sub">自动注入缓存键与保留期，提升前缀缓存命中率</span>
+            </span>
+            <select class="filter-select" id="chPromptCacheRetention" onclick="event.stopPropagation()" onchange="updateChannelAdvSummary()" style="height:30px;font-size:12px;padding:0 24px 0 9px">
+              <option value="">默认</option>
+              <option value="24h">24 小时</option>
+            </select>
+          </label>
+
+          <div class="form-group" id="chProxyGroup">
+            <label class="form-label" for="chProxy">代理出口（可选）</label>
+            <input class="modal-input mono" id="chProxy" placeholder="socks5://user:pass@host:port 或 http://host:port" oninput="updateChannelAdvSummary()">
+            <div class="form-hint">上游推理、模型拉取与 OAuth 刷新均走此代理；留空直连。</div>
+          </div>
+
+          <div class="form-group" id="chHeadersGroup">
+            <label class="form-label" for="chHeaders">
+              <span>自定义请求头</span>
+              <span style="font-size:11px;color:var(--text-muted);font-weight:500">每行 Header-Name: value</span>
+            </label>
+            <textarea class="modal-input mono" id="chHeaders" rows="3" placeholder="X-Provider-Route: fast&#10;X-Client-Version: 1.0" oninput="updateChannelAdvSummary()"></textarea>
+          </div>
         </div>
       </div>
     </div>
@@ -4825,7 +4980,53 @@ function openChannelTypePicker() { openModal('chTypeModal'); }
 function pickChannelType(type) { closeModal('chTypeModal'); openChannelEditor(-1, type); }
 function toggleManualModelsBox() {
   const wrap = $('#chManualWrap');
-  wrap.style.display = wrap.style.display === 'none' ? 'block' : 'none';
+  const btn = $('#chManualToggleBtn');
+  const open = wrap.style.display === 'none';
+  wrap.style.display = open ? 'block' : 'none';
+  if (btn) btn.textContent = open ? '手动编辑 ▴' : '手动编辑 ▾';
+}
+
+function setChKeyVisible(visible) {
+  const inp = $('#chKey');
+  const icon = $('#chKeyEyeIcon');
+  if (!inp) return;
+  inp.type = visible ? 'text' : 'password';
+  if (icon) {
+    icon.innerHTML = visible
+      ? '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>'
+      : '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>';
+  }
+}
+
+function toggleChKeyVis() {
+  const inp = $('#chKey');
+  if (!inp) return;
+  setChKeyVisible(inp.type === 'password');
+}
+
+function toggleChannelAdvanced(forceOpen) {
+  const body = $('#chAdvBody');
+  const toggle = $('#chAdvToggle');
+  if (!body || !toggle) return;
+  const open = typeof forceOpen === 'boolean' ? forceOpen : body.style.display === 'none';
+  body.style.display = open ? 'block' : 'none';
+  toggle.textContent = open ? '收起 ▴' : '展开 ▾';
+}
+
+function updateChannelAdvSummary() {
+  const el = $('#chAdvSummary');
+  if (!el) return;
+  const parts = [];
+  if ($('#chPromptCacheAffinity')?.checked) {
+    const ret = $('#chPromptCacheRetention')?.value;
+    parts.push(ret ? `缓存 ${ret}` : '缓存开启');
+  } else {
+    parts.push('缓存关闭');
+  }
+  if (($('#chProxy')?.value || '').trim()) parts.push('已设代理');
+  const hdrCount = Object.keys(parseCustomHeaders($('#chHeaders')?.value || '')).length;
+  if (hdrCount > 0) parts.push(`${hdrCount} 请求头`);
+  el.textContent = parts.join(' · ');
 }
 
 function openChannelEditor(i, presetType) {
@@ -4837,6 +5038,9 @@ function openChannelEditor(i, presetType) {
   $('#chModal').dataset.index = i;
   $('#chSearchModel').value = '';
   $('#chManualWrap').style.display = 'none';
+  if ($('#chManualToggleBtn')) $('#chManualToggleBtn').textContent = '手动编辑 ▾';
+  toggleChannelAdvanced(false);
+  setChKeyVisible(isNew);
   chAliasMap = {};
   chCustomHeaders = {};
   chOauthState = { refresh_token: '', project_id: '', email: '', auth_url: '' };
@@ -4909,6 +5113,7 @@ function openChannelEditor(i, presetType) {
     $('#chFetchStatus').textContent = `已配置 ${chSelectedSet.size} 个模型`;
   }
   syncAuthModeUI();
+  updateChannelAdvSummary();
   renderChChips();
   openModal('chModal');
 }
