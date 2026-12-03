@@ -447,6 +447,11 @@ const QUOTA_LEGACY_URLS: [&str; 2] = [
     "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
 ];
 
+const AVAILABLE_MODELS_URLS: [&str; 2] = [
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+    "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+];
+
 struct PerModelQuotaData {
     models: Vec<(String, bool)>,
     gemini_five_hour: Option<QuotaWindow>,
@@ -454,6 +459,72 @@ struct PerModelQuotaData {
 }
 
 impl AntigravityOAuth {
+    /// Fetch the live list of upstream models available to this Antigravity
+    /// Google account via `v1internal:fetchAvailableModels` (falling back to
+    /// `v1internal:retrieveUserQuota`), filtering out internal tab/autocomplete
+    /// pseudo-models.
+    pub async fn fetch_models(
+        &self,
+        refresh_token: &str,
+        project: &str,
+        proxy: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let access = self.resolve(refresh_token, proxy).await?;
+        let client = build_client(proxy)?;
+        let body = if project.trim().is_empty() {
+            "{}".to_owned()
+        } else {
+            serde_json::json!({ "project": project.trim() }).to_string()
+        };
+        let mut last_error = "Antigravity fetchAvailableModels endpoint unavailable".to_owned();
+        for url in AVAILABLE_MODELS_URLS {
+            let response = match client
+                .post(url)
+                .header("authorization", format!("Bearer {access}"))
+                .header("content-type", "application/json")
+                .header("user-agent", USER_AGENT)
+                .timeout(Duration::from_secs(20))
+                .body(body.clone())
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(error) => {
+                    last_error = format!("Antigravity model fetch failed: {error}");
+                    continue;
+                }
+            };
+            if !response.status().is_success() {
+                last_error = format!(
+                    "Antigravity fetchAvailableModels returned HTTP {}",
+                    response.status().as_u16()
+                );
+                continue;
+            }
+            match response.json::<Value>().await {
+                Ok(payload) => {
+                    let models = parse_available_models(&payload);
+                    if !models.is_empty() {
+                        return Ok(models);
+                    }
+                    last_error = "Antigravity fetchAvailableModels returned empty model list".into();
+                }
+                Err(error) => {
+                    last_error = format!("Decode Antigravity models response failed: {error}");
+                }
+            }
+        }
+        // Fallback: collect real model IDs from daily/prod retrieveUserQuota buckets.
+        let per_model = fetch_per_model_quotas(&client, &access, project).await;
+        if !per_model.models.is_empty() {
+            let mut models: Vec<String> = per_model.models.into_iter().map(|(m, _)| m).collect();
+            models.sort();
+            models.dedup();
+            return Ok(models);
+        }
+        Err(last_error)
+    }
+
     pub async fn fetch_quota(
         refresh_token: &str,
         project: &str,
@@ -731,6 +802,53 @@ async fn fetch_legacy_groups(
         }
     }
     Ok(groups)
+}
+
+fn is_public_antigravity_model(id: &str, meta: Option<&Value>) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if meta
+        .and_then(|v| v.get("isInternal"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("tab_") || lower.starts_with("chat_") {
+        return false;
+    }
+    true
+}
+
+fn parse_available_models(payload: &Value) -> Vec<String> {
+    let mut list = Vec::new();
+    if let Some(map) = payload.get("models").and_then(Value::as_object) {
+        for (id, meta) in map {
+            if is_public_antigravity_model(id, Some(meta)) {
+                list.push(id.trim().to_owned());
+            }
+        }
+    } else if let Some(arr) = payload.get("models").and_then(Value::as_array) {
+        for item in arr {
+            let id = item
+                .get("id")
+                .or_else(|| item.get("modelId"))
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim_start_matches("models/"));
+            if let Some(id) = id {
+                if is_public_antigravity_model(id, Some(item)) {
+                    list.push(id.trim().to_owned());
+                }
+            }
+        }
+    }
+    list.sort();
+    list.dedup();
+    list
 }
 
 fn classify_quota_model(model: &str) -> Option<bool> {
@@ -1038,5 +1156,29 @@ mod tests {
         assert!(merged[1].five_hour.as_ref().unwrap().disabled);
         assert_eq!(merged[1].weekly.as_ref().unwrap().remaining, 0.0);
         assert_eq!(merged[1].models.len(), 1);
+    }
+
+    #[test]
+    fn parse_available_models_filters_internal_and_tab_entries() {
+        let payload = serde_json::json!({
+            "models": {
+                "claude-opus-5-5-high": {"recommended": true},
+                "gemini-3.8-flash-tiered": {"recommended": true},
+                "gemini-3.1-flash-image": {"displayName": "Gemini 3.1 Flash Image"},
+                "tab_flash_lite_preview": {"apiProvider": "API_PROVIDER_GOOGLE_GEMINI"},
+                "tab_jump_flash_lite_preview": {},
+                "chat_20706": {},
+                "internal-debug-model": {"isInternal": true}
+            }
+        });
+        let models = parse_available_models(&payload);
+        assert_eq!(
+            models,
+            vec![
+                "claude-opus-5-5-high",
+                "gemini-3.1-flash-image",
+                "gemini-3.8-flash-tiered"
+            ]
+        );
     }
 }

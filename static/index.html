@@ -4654,13 +4654,14 @@ function renderModelTag(item, highlight) {
 
 function getProviderCategory(p) {
   const engine = (p.engine || '').toLowerCase();
+  const baseUrl = (p.base_url || '').toLowerCase();
   const oauth = p.preferences?.oauth || {};
   const hasAg = (Array.isArray(p.preferences?.oauth_accounts) && p.preferences.oauth_accounts.length > 0)
     || (Array.isArray(p.preferences?.antigravity_accounts) && p.preferences.antigravity_accounts.length > 0);
-  if (engine === 'codex' || p.preferences?.auth_mode === 'codex_oauth' || Boolean(oauth.account_id) || Boolean(oauth.chatgpt_account_id)) {
+  if (engine === 'codex' || p.preferences?.auth_mode === 'codex_oauth' || baseUrl.includes('chatgpt.com/backend-api') || Boolean(oauth.account_id) || Boolean(oauth.chatgpt_account_id)) {
     return 'codex';
   }
-  if (engine === 'antigravity' || p.preferences?.auth_mode === 'antigravity_oauth' || Boolean(oauth.project_id) || hasAg || (oauth.refresh_token && !oauth.account_id)) {
+  if (engine === 'antigravity' || p.preferences?.auth_mode === 'antigravity_oauth' || baseUrl.includes('cloudcode-pa.googleapis.com') || Boolean(oauth.project_id) || hasAg || (oauth.refresh_token && !oauth.account_id)) {
     return 'antigravity';
   }
   return 'openai';
@@ -4691,7 +4692,7 @@ function renderSingleChannelCard(p, i, searchQuery) {
   const cat = getProviderCategory(p);
   const isAntigravity = cat === 'antigravity';
   const isCodex = cat === 'codex';
-  const models = p.models || p.model || [];
+  const models = (Array.isArray(p.models) && p.models.length) ? p.models : (Array.isArray(p.model) ? p.model : []);
   const cacheEngine = (p.engine || 'gpt').toLowerCase();
   const cacheCompatible = ['gpt', 'openai', 'codex', 'openrouter', 'azure', 'azure-databricks'].includes(cacheEngine);
   const cacheEnabled = cacheCompatible && p.preferences?.prompt_cache_affinity !== false;
@@ -4704,7 +4705,8 @@ function renderSingleChannelCard(p, i, searchQuery) {
   if (probe?.loading) {
     probeHtml = '<div class="ch-probe-result" style="background:var(--bg-subtle);color:var(--text-muted)">正在探测上游连通性…</div>';
   } else if (probe?.ok) {
-    probeHtml = `<div class="ch-probe-result ok">✓ 连通正常 · ${probe.latency_ms}ms${probe.model_count != null ? ` · ${probe.model_count} 个上游模型` : ''}</div>`;
+    const srcHint = probe.source === 'codex_snapshot' ? '（快照）' : '';
+    probeHtml = `<div class="ch-probe-result ok">✓ 连通正常 · ${probe.latency_ms}ms${probe.model_count != null ? ` · ${probe.model_count} 个上游模型${srcHint}` : ''}</div>`;
   } else if (probe && probe.ok === false) {
     probeHtml = `<div class="ch-probe-result err">✗ 探测失败：${esc(probe.error || '连接异常')}</div>`;
   }
@@ -4726,7 +4728,7 @@ function renderSingleChannelCard(p, i, searchQuery) {
       ${hostOrType}
     </div>
     <div class="ch-meta-pills">
-      <span class="badge badge-purple">${models.length} 模型</span>
+      ${models.length ? `<span class="badge badge-purple">${models.length} 模型</span>` : '<span class="badge badge-blue">自动发现模型</span>'}
       ${cacheEnabled ? `<span class="badge badge-green">缓存 · ${esc(cacheRetention)}</span>` : ''}
       ${p.preferences?.proxy ? `<span class="badge badge-amber" title="${esc(p.preferences.proxy)}">代理</span>` : ''}
     </div>
@@ -4735,7 +4737,7 @@ function renderSingleChannelCard(p, i, searchQuery) {
     <div class="ch-body ${autoOpen ? 'open' : ''}" id="ch-body-${i}">
       ${models.length
         ? `<div class="tags">${models.map(m => renderModelTag(m, searchQuery)).join('')}</div>`
-        : '<div style="font-size:12px;color:var(--text-muted)">未配置模型，点击「编辑」拉取或添加</div>'}
+        : '<div style="font-size:12px;color:var(--text-muted)">未固定模型，网关运行时自动拉取上游最新模型；点击「编辑」可手动拉取并筛选</div>'}
     </div>
     <div class="ch-foot">
       <button class="mini-btn" type="button" data-action="ch-expand" data-idx="${i}" data-count="${models.length}">${autoOpen ? '收起模型 ▴' : `模型 (${models.length}) ▾`}</button>
@@ -5067,9 +5069,6 @@ function openChannelEditor(i, presetType) {
     chAllModels = [];
     chSelectedSet = new Set();
     chSelectionInitialized = false;
-    $('#chFetchStatus').textContent = '填入 Base URL 后点击「拉取」';
-    if (preset === 'antigravity') fillAntigravityModels(true);
-    else if (preset === 'codex') fillCodexModels(true);
   } else {
     const p = configData.providers[i];
     const cat = getProviderCategory(p);
@@ -5094,16 +5093,15 @@ function openChannelEditor(i, presetType) {
       chCodexOauthState = { refresh_token: rfToken, account_id: acctId, email: oauth.email || '', plan: oauth.plan || '', auth_url: '', state: '' };
     } else if (cat === 'antigravity') {
       $('#chAuthMode').value = 'antigravity_oauth';
-      chOauthAccounts = channelAccounts(p).map(a => ({ refresh_token: a.refresh_token, project_id: a.project_id || '', email: a.email || '' }));
+      chOauthAccounts = channelAccounts(p).map(a => ({ ...a, refresh_token: a.refresh_token, project_id: a.project_id || '', email: a.email || '' }));
     } else {
       $('#chAuthMode').value = 'apikey';
     }
     setChannelCustomHeaders(p.preferences?.headers || p.headers || {});
     setPromptCacheAffinity(p.preferences || {});
-    const rawList = p.models || p.model || [];
+    const rawList = (Array.isArray(p.models) && p.models.length) ? p.models : (Array.isArray(p.model) ? p.model : []);
     chAllModels = [];
     chSelectedSet = new Set();
-    chSelectionInitialized = true;
     rawList.forEach(item => {
       const { upstream, alias, isAliased } = parseModelItem(item);
       if (upstream) {
@@ -5112,13 +5110,32 @@ function openChannelEditor(i, presetType) {
         if (isAliased) chAliasMap[upstream] = alias;
       }
     });
+    chSelectionInitialized = chSelectedSet.size > 0;
     updateManualTextarea();
-    $('#chFetchStatus').textContent = `已配置 ${chSelectedSet.size} 个模型`;
+    if (chSelectedSet.size > 0) {
+      $('#chFetchStatus').textContent = `已配置 ${chSelectedSet.size} 个模型，点击「拉取模型」可同步上游最新列表`;
+    }
   }
   syncAuthModeUI();
   updateChannelAdvSummary();
   renderChChips();
   openModal('chModal');
+}
+
+function updateChannelFetchHint() {
+  if (chAllModels.length > 0) return;
+  const mode = $('#chAuthMode').value;
+  if (mode === 'antigravity_oauth') {
+    $('#chFetchStatus').textContent = chOauthAccounts.length
+      ? '已绑定 Google 账号，点击「拉取模型」实时获取上游最新模型（留空则启动自动发现）'
+      : '完成 Google 授权后将自动拉取上游最新模型，或点击「拉取模型」手动同步';
+  } else if (mode === 'codex_oauth') {
+    $('#chFetchStatus').textContent = chCodexOauthState.refresh_token
+      ? '已完成 Codex 认证，点击「拉取模型」实时获取上游最新模型（留空则启动自动发现）'
+      : '完成 Codex 授权后将自动拉取上游最新模型，或点击「拉取模型」手动同步';
+  } else {
+    $('#chFetchStatus').textContent = '填入 Base URL 后点击「拉取模型」';
+  }
 }
 
 function syncAuthModeUI() {
@@ -5132,7 +5149,7 @@ function syncAuthModeUI() {
   $('#chHeadersGroup').style.display = isOauth ? 'none' : '';
   $('#chOauthPanel').style.display = isAg ? '' : 'none';
   $('#chCodexOauthPanel').style.display = isCx ? '' : 'none';
-  $('#chFetchBtn').style.display = isOauth ? 'none' : '';
+  $('#chFetchBtn').style.display = '';
 
   if (isAg) {
     renderOauthStatus();
@@ -5145,6 +5162,7 @@ function syncAuthModeUI() {
     else if (!chCodexOauthState.refresh_token) prepareCodexOauthUrl(false);
     else applyCodexOauthUrl('', '账号已认证，如需更换请点击「重新生成链接」');
   }
+  updateChannelFetchHint();
 }
 
 /* ===== OAuth Helpers (XSS-safe & iOS-safe) ===== */
@@ -5224,7 +5242,7 @@ function renderOauthStatus() {
   el.classList.toggle('ok', chOauthAccounts.length > 0);
   const rows = chOauthAccounts.map((a, i) => `<div class="oauth-account">
     <div><span class="oauth-account-mail">${esc(a.email || 'Google 账号')}</span><span class="oauth-account-project">${esc(a.project_id || '自动识别项目')}</span></div>
-    <button type="button" class="mini-btn" onclick="chOauthAccounts.splice(${i},1);renderOauthStatus()">移除</button>
+    <button type="button" class="mini-btn" onclick="chOauthAccounts.splice(${i},1);renderOauthStatus();updateChannelFetchHint()">移除</button>
   </div>`).join('');
   el.innerHTML = `${rows || '<div><span class="oauth-dot"></span>尚未绑定 Google 账号</div>'}
     ${chOauthAwaiting ? '<div style="margin-top:6px;color:var(--primary)">请完成授权后把回调 URL 粘贴到上方第 2 步</div>' : ''}`;
@@ -5238,10 +5256,15 @@ async function exchangeAntigravityCode() {
     const entry = { refresh_token: data.refresh_token || '', project_id: data.project_id || '', email: data.email || '' };
     const ex = chOauthAccounts.findIndex(a => a.refresh_token === entry.refresh_token);
     if (ex >= 0) chOauthAccounts[ex] = entry; else chOauthAccounts.push(entry);
+    if (!$('#chName').value.trim() || $('#chName').value.trim() === 'Antigravity') {
+      $('#chName').value = entry.email || 'Antigravity';
+    }
     chOauthAwaiting = false;
     $('#chOauthCallback').value = '';
     renderOauthStatus();
+    updateChannelFetchHint();
     showToast('Google 账号授权成功');
+    if (!chAllModels.length) fetchProviderModels(true);
   } catch (e) {
     showToast('换取令牌失败：' + e.message, 'error');
   }
@@ -5255,8 +5278,13 @@ async function importAntigravityRefreshToken() {
     const entry = { refresh_token: data.refresh_token || token.trim(), project_id: data.project_id || '', email: data.email || '' };
     const ex = chOauthAccounts.findIndex(a => a.refresh_token === entry.refresh_token);
     if (ex >= 0) chOauthAccounts[ex] = entry; else chOauthAccounts.push(entry);
+    if (!$('#chName').value.trim() || $('#chName').value.trim() === 'Antigravity') {
+      $('#chName').value = entry.email || 'Antigravity';
+    }
     renderOauthStatus();
+    updateChannelFetchHint();
     showToast('refresh_token 导入成功');
+    if (!chAllModels.length) fetchProviderModels(true);
   } catch (e) {
     showToast('导入失败：' + e.message, 'error');
   }
@@ -5345,18 +5373,19 @@ function setCodexAuthSuccess(data) {
     $('#chName').value = data.email || 'Codex';
   }
   $('#chKey').value = `${chCodexOauthState.account_id || ''},${chCodexOauthState.refresh_token}`;
-  if (!chSelectedSet.size) fillCodexModels(true);
   renderCodexOauthStatus();
+  updateChannelFetchHint();
+  if (!chAllModels.length) fetchProviderModels(true);
 }
 
 /* ===== Model Selection & Aliases (XSS-Safe via data-model) ===== */
 function fillAntigravityModels(silent) {
-  const list = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'claude-opus-4-6-thinking', 'claude-sonnet-4-6'];
+  const list = ['claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'];
   applyRecommendedModels(list, 'Antigravity', silent);
 }
 
 function fillCodexModels(silent) {
-  const list = ['gpt-5.4-codex', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.4-mini', 'o3'];
+  const list = ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'];
   applyRecommendedModels(list, 'Codex', silent);
 }
 
@@ -5389,7 +5418,7 @@ function renderChChips() {
   ab.textContent = `${aliasCount} 别名`;
 
   if (!filtered.length) {
-    box.innerHTML = `<div style="text-align:center;width:100%;color:var(--text-muted);font-size:12px;padding:12px 0">${chAllModels.length ? '无匹配模型' : '暂无模型，请点「拉取」或手动添加'}</div>`;
+    box.innerHTML = `<div style="text-align:center;width:100%;color:var(--text-muted);font-size:12px;padding:12px 0">${chAllModels.length ? '无匹配模型' : '暂无模型，请点「拉取模型」或手动添加'}</div>`;
     return;
   }
   box.innerHTML = filtered.map(m => {
@@ -5496,34 +5525,90 @@ function syncManualToChips() {
   renderChChips();
 }
 
-async function fetchProviderModels() {
-  const url = $('#chUrl').value.trim();
-  const key = $('#chKey').value.trim();
+async function fetchProviderModels(silent = false) {
+  const mode = $('#chAuthMode').value;
   const proxy = $('#chProxy').value.trim();
-  const headers = parseCustomHeaders($('#chHeaders').value);
-  if (!url) return showToast('请先填写 API Base URL', 'error');
+  const idx = +$('#chModal').dataset.index;
+  const providerName = idx >= 0 ? (configData?.providers?.[idx]?.provider || '') : '';
+  let payload;
+
+  if (mode === 'antigravity_oauth') {
+    if (!chOauthAccounts.length) {
+      if (!silent) showToast('请先授权或导入至少一个 Google 账号', 'error');
+      return;
+    }
+    payload = {
+      auth_mode: 'antigravity_oauth',
+      accounts: chOauthAccounts.map(a => ({
+        refresh_token: a.refresh_token,
+        project_id: a.project_id || '',
+        proxy: a.proxy || '',
+        enabled: a.enabled !== false
+      })),
+      proxy
+    };
+    if (providerName) payload.provider = providerName;
+  } else if (mode === 'codex_oauth') {
+    const key = $('#chKey').value.trim();
+    if (!chCodexOauthState.refresh_token && !key) {
+      if (!silent) showToast('请先完成 Codex OAuth 授权或导入 refresh_token', 'error');
+      return;
+    }
+    payload = {
+      auth_mode: 'codex_oauth',
+      refresh_token: chCodexOauthState.refresh_token || '',
+      account_id: chCodexOauthState.account_id || '',
+      key,
+      proxy
+    };
+    if (providerName) payload.provider = providerName;
+  } else {
+    const url = $('#chUrl').value.trim();
+    const key = $('#chKey').value.trim();
+    const headers = parseCustomHeaders($('#chHeaders').value);
+    if (!url) {
+      if (!silent) showToast('请先填写 API Base URL', 'error');
+      return;
+    }
+    payload = { auth_mode: 'apikey', base_url: url, key, proxy, headers };
+    if (providerName) payload.provider = providerName;
+  }
 
   $('#chFetchBtn').disabled = true;
-  $('#chFetchStatus').innerHTML = '<span style="color:var(--primary)">正在连接上游拉取模型列表…</span>';
+  $('#chFetchStatus').innerHTML = '<span style="color:var(--primary)">正在连接上游拉取最新模型列表…</span>';
   try {
     const d = await api('/v1/channels/fetch_models', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ base_url: url, key, proxy, headers })
+      body: JSON.stringify(payload)
     });
     const fetched = (d.models || []).filter(Boolean);
     if (!fetched.length) throw new Error('返回模型列表为空');
-    chAllModels = [...new Set([...chAllModels, ...fetched])].sort();
-    if (!chSelectionInitialized) fetched.forEach(m => chSelectedSet.add(m));
-    else chSelectedSet = new Set([...chSelectedSet].filter(m => chAllModels.includes(m)));
+    const prevSet = new Set(chAllModels);
+    const addedCount = fetched.filter(m => !prevSet.has(m)).length;
+    chAllModels = mode === 'codex_oauth'
+      ? [...new Set([...fetched, ...chAllModels])]
+      : [...new Set([...chAllModels, ...fetched])].sort();
+    if (!chSelectionInitialized || chSelectedSet.size === 0) {
+      fetched.forEach(m => chSelectedSet.add(m));
+      chSelectionInitialized = true;
+    } else {
+      chSelectedSet = new Set([...chSelectedSet].filter(m => chAllModels.includes(m)));
+    }
     renderChChips();
     updateManualTextarea();
     const msText = d.latency_ms != null ? ` (${d.latency_ms}ms)` : '';
-    $('#chFetchStatus').innerHTML = `<span style="color:var(--success)">✓ 成功拉取 ${fetched.length} 个模型${msText}</span>`;
-    showToast(`成功拉取 ${fetched.length} 个模型`);
+    const srcText = d.source === 'codex_snapshot'
+      ? ' · 内置最新快照'
+      : (d.source === 'antigravity_upstream' || d.source === 'codex_upstream')
+        ? ' · 上游实时拉取'
+        : '';
+    const diffText = prevSet.size > 0 && addedCount > 0 ? `，新增 ${addedCount} 个` : '';
+    $('#chFetchStatus').innerHTML = `<span style="color:var(--success)">✓ 成功拉取 ${fetched.length} 个模型${diffText}${srcText}${msText}</span>`;
+    if (!silent) showToast(`成功拉取 ${fetched.length} 个上游模型`);
   } catch (e) {
     $('#chFetchStatus').innerHTML = `<span style="color:var(--danger)">拉取失败：${esc(e.message)}</span>`;
-    showToast('拉取失败：' + e.message, 'error');
+    if (!silent) showToast('拉取失败：' + e.message, 'error');
   } finally {
     $('#chFetchBtn').disabled = false;
   }
@@ -5565,7 +5650,7 @@ async function saveChannel() {
   if (proxy) prefs.proxy = proxy; else delete prefs.proxy;
 
   if (isAg) {
-    prefs.oauth_accounts = chOauthAccounts.map(a => ({ refresh_token: a.refresh_token, project_id: a.project_id || '', email: a.email || '' }));
+    prefs.oauth_accounts = chOauthAccounts.map(a => ({ ...a, refresh_token: a.refresh_token, project_id: a.project_id || '', email: a.email || '' }));
     prefs.oauth = { ...prefs.oauth_accounts[0] };
   } else if (isCx) {
     delete prefs.oauth_accounts;

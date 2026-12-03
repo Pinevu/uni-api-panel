@@ -13,6 +13,8 @@ pub const DEFAULT_AUTH_URL: &str = "https://auth.openai.com/oauth/authorize";
 pub const DEFAULT_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub const DEFAULT_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
+pub const CODEX_MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/models";
+pub const CODEX_CLIENT_VERSION: &str = "0.144.0";
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct CodexTokenBundle {
@@ -338,6 +340,73 @@ impl CodexOAuthManager {
         self.cache.lock().await.remove(raw_key);
     }
 
+    /// Fetch the live list of upstream models available to this Codex OAuth
+    /// session via `GET https://chatgpt.com/backend-api/codex/models?client_version=...`.
+    /// Falls back to the bundled Codex snapshot only on non-auth upstream errors.
+    pub async fn fetch_models(
+        &self,
+        raw_key: &str,
+        proxy: Option<&str>,
+    ) -> Result<(Vec<String>, &'static str), String> {
+        let auth = self.resolve(raw_key, proxy).await?;
+        let mut builder = reqwest::Client::builder()
+            .http1_only()
+            .timeout(Duration::from_secs(20));
+        if let Some(proxy_url) = proxy.filter(|value| !value.trim().is_empty()) {
+            builder = builder.proxy(
+                reqwest::Proxy::all(proxy_url)
+                    .map_err(|error| format!("invalid Codex OAuth proxy: {error}"))?,
+            );
+        }
+        let client = builder
+            .build()
+            .map_err(|error| format!("build Codex models client: {error}"))?;
+
+        let url = format!("{CODEX_MODELS_URL}?client_version={CODEX_CLIENT_VERSION}");
+        let mut req = client
+            .get(&url)
+            .header("authorization", format!("Bearer {}", auth.bearer))
+            .header("originator", "codex_cli_rs")
+            .header("openai-beta", "responses=experimental")
+            .header("user-agent", crate::responses_native::CODEX_USER_AGENT)
+            .header("accept", "application/json");
+        if let Some(account_id) = auth
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.header("chatgpt-account-id", account_id);
+        }
+
+        if let Ok(response) = req.send().await {
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                return Err(format!(
+                    "Codex models endpoint rejected credentials (HTTP {})",
+                    status.as_u16()
+                ));
+            }
+            if status.is_success() {
+                if let Ok(payload) = response.json::<Value>().await {
+                    let models = extract_codex_models(&payload);
+                    if !models.is_empty() {
+                        return Ok((models, "codex_upstream"));
+                    }
+                }
+            }
+        }
+
+        let fallback = bundled_codex_models();
+        if !fallback.is_empty() {
+            Ok((fallback, "codex_snapshot"))
+        } else {
+            Err("Codex upstream models endpoint returned no models".into())
+        }
+    }
+
     async fn refresh(
         &self,
         client: &reqwest::Client,
@@ -578,6 +647,73 @@ fn parse_jwt_claims(token: &str) -> (String, String, String) {
     (email, account_id, plan)
 }
 
+pub fn extract_codex_models(payload: &Value) -> Vec<String> {
+    let Some(items) = payload
+        .get("models")
+        .or_else(|| payload.get("data"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(i64, usize, String)> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(raw) = item.as_str() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                entries.push((i64::MAX, idx, trimmed.to_owned()));
+            }
+            continue;
+        }
+        if item
+            .get("visibility")
+            .and_then(Value::as_str)
+            .is_some_and(|v| v.eq_ignore_ascii_case("hide"))
+        {
+            continue;
+        }
+        if item
+            .get("supported_in_api")
+            .and_then(Value::as_bool)
+            == Some(false)
+        {
+            continue;
+        }
+        let slug = item
+            .get("slug")
+            .or_else(|| item.get("id"))
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().trim_start_matches("models/"))
+            .unwrap_or_default();
+        if slug.is_empty() {
+            continue;
+        }
+        let priority = item
+            .get("priority")
+            .and_then(Value::as_i64)
+            .unwrap_or(i64::MAX);
+        entries.push((priority, idx, slug.to_owned()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for (_, _, slug) in entries {
+        if seen.insert(slug.clone()) {
+            out.push(slug);
+        }
+    }
+    out
+}
+
+pub fn bundled_codex_models() -> Vec<String> {
+    let Ok(payload) = serde_json::from_str::<Value>(include_str!(
+        "../../../../../uni_api/api/codex_models_pro_0_144_0.json"
+    )) else {
+        return Vec::new();
+    };
+    extract_codex_models(&payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,5 +754,25 @@ mod tests {
         assert_eq!(email, "test@example.com");
         assert_eq!(account_id, "org-9999");
         assert_eq!(plan, "pro");
+    }
+
+    #[test]
+    fn extracts_and_orders_codex_models() {
+        let payload = serde_json::json!({
+            "models": [
+                {"slug": "gpt-5.4", "priority": 20, "visibility": "list", "supported_in_api": true},
+                {"slug": "gpt-5.6-sol", "priority": 1, "visibility": "list", "supported_in_api": true},
+                {"slug": "hidden-model", "priority": 0, "visibility": "hide", "supported_in_api": true},
+                {"slug": "web-only", "priority": 2, "visibility": "list", "supported_in_api": false},
+                {"slug": "gpt-5.6-sol", "priority": 99, "visibility": "list", "supported_in_api": true}
+            ]
+        });
+        assert_eq!(
+            extract_codex_models(&payload),
+            vec!["gpt-5.6-sol", "gpt-5.4"]
+        );
+        let bundled = bundled_codex_models();
+        assert!(!bundled.is_empty());
+        assert!(bundled.iter().any(|m| m == "gpt-5.6-sol"));
     }
 }

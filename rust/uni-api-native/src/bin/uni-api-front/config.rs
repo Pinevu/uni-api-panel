@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -279,13 +279,14 @@ async fn discover_missing_provider_models(
         }
         let cache_key = discovery_cache_key(provider);
         if let Some(models) = cached.get(&cache_key).filter(|models| !models.is_empty()) {
-            provider
+            let obj = provider
                 .as_object_mut()
-                .expect("provider configuration object")
-                .insert(
-                    "model".into(),
-                    Value::Array(models.iter().cloned().map(Value::String).collect()),
-                );
+                .expect("provider configuration object");
+            obj.remove("models");
+            obj.insert(
+                "model".into(),
+                Value::Array(models.iter().cloned().map(Value::String).collect()),
+            );
             continue;
         }
         pending.push({
@@ -305,13 +306,14 @@ async fn discover_missing_provider_models(
         match result {
             Ok(models) if !models.is_empty() => {
                 discovered.push((cache_key, models.clone()));
-                providers[index]
+                let obj = providers[index]
                     .as_object_mut()
-                    .expect("provider configuration object")
-                    .insert(
-                        "model".into(),
-                        Value::Array(models.into_iter().map(Value::String).collect()),
-                    );
+                    .expect("provider configuration object");
+                obj.remove("models");
+                obj.insert(
+                    "model".into(),
+                    Value::Array(models.into_iter().map(Value::String).collect()),
+                );
             }
             Ok(_) => {}
             Err(error) => eprintln!(
@@ -342,6 +344,50 @@ async fn discover_provider_models(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
+    let prefs = provider.get("preferences");
+    let proxy = prefs
+        .and_then(|p| p.get("proxy"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auth_mode = prefs
+        .and_then(|p| p.get("auth_mode"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let engine = provider
+        .get("engine")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| infer_engine(base_url));
+    let has_ag_oauth = prefs
+        .and_then(|p| {
+            p.get("oauth_accounts")
+                .or_else(|| p.get("antigravity_accounts"))
+        })
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+        || prefs
+            .and_then(|p| p.get("oauth"))
+            .and_then(|o| o.get("project_id"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    if engine == "antigravity" || auth_mode == "antigravity_oauth" || has_ag_oauth {
+        return discover_antigravity_models(provider, proxy).await;
+    }
+    let has_codex_oauth = prefs
+        .and_then(|p| p.get("codex_accounts"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+        || prefs
+            .and_then(|p| p.get("oauth"))
+            .and_then(|o| o.get("account_id").or_else(|| o.get("chatgpt_account_id")))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    if engine == "codex" || auth_mode == "codex_oauth" || has_codex_oauth {
+        return discover_codex_models(provider, proxy).await;
+    }
     if base_url.is_empty() {
         return Err("provider base_url is required for model discovery".into());
     }
@@ -360,11 +406,6 @@ async fn discover_provider_models(
         .collect());
     }
     let api_key = first_provider_key(provider.get("api"));
-    let engine = provider
-        .get("engine")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| infer_engine(base_url));
     let mut headers = HeaderMap::new();
     let url = if engine == "gemini" {
         let before = base_url.split("/v1beta").next().unwrap_or(base_url);
@@ -399,7 +440,36 @@ async fn discover_provider_models(
         }
         provider_models_url(base_url)?
     };
-    let response = client
+    if let Some(custom_headers) = prefs
+        .and_then(|p| p.get("headers"))
+        .and_then(Value::as_object)
+    {
+        for (name, value) in custom_headers {
+            if let (Ok(hn), Some(val_str)) =
+                (HeaderName::from_bytes(name.as_bytes()), value.as_str())
+            {
+                if let Ok(hv) = HeaderValue::from_str(val_str) {
+                    headers.insert(hn, hv);
+                }
+            }
+        }
+    }
+    let proxied_client = if let Some(proxy_url) = proxy {
+        Some(
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .proxy(
+                    reqwest::Proxy::all(proxy_url)
+                        .map_err(|error| format!("invalid provider proxy: {error}"))?,
+                )
+                .build()
+                .map_err(|error| format!("build proxied model discovery client: {error}"))?,
+        )
+    } else {
+        None
+    };
+    let effective_client = proxied_client.as_ref().unwrap_or(client);
+    let response = effective_client
         .get(url.clone())
         .headers(headers)
         .timeout(std::time::Duration::from_secs(20))
@@ -417,6 +487,128 @@ async fn discover_provider_models(
         .await
         .map_err(|error| format!("decode model discovery response from {url}: {error}"))?;
     Ok(discovered_model_ids(&payload))
+}
+
+async fn discover_antigravity_models(
+    provider: &Value,
+    proxy: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let prefs = provider.get("preferences");
+    let mut candidates: Vec<(String, String, Option<String>)> = Vec::new();
+    if let Some(accounts) = prefs
+        .and_then(|p| {
+            p.get("oauth_accounts")
+                .or_else(|| p.get("antigravity_accounts"))
+        })
+        .and_then(Value::as_array)
+    {
+        for acct in accounts {
+            let enabled = acct.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            let rt = acct
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if rt.is_empty() || rt == "oauth" {
+                continue;
+            }
+            let project = acct
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            let acct_proxy = acct
+                .get("proxy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            candidates.push((rt.to_owned(), project, acct_proxy));
+        }
+    }
+    if candidates.is_empty() {
+        if let Some(oauth) = prefs.and_then(|p| p.get("oauth")) {
+            let rt = oauth
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if !rt.is_empty() && rt != "oauth" {
+                let project = oauth
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_owned();
+                candidates.push((rt.to_owned(), project, None));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        let key = first_provider_key(provider.get("api"));
+        if !key.is_empty() && key != "oauth" {
+            let project = provider
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            candidates.push((key, project, None));
+        }
+    }
+    if candidates.is_empty() {
+        return Err("Antigravity OAuth credentials not configured for model discovery".into());
+    }
+    let oauth = crate::antigravity_oauth::AntigravityOAuth::new();
+    let mut last_error = "Antigravity model discovery failed".to_owned();
+    for (rt, project, acct_proxy) in candidates {
+        match oauth
+            .fetch_models(&rt, &project, acct_proxy.as_deref().or(proxy))
+            .await
+        {
+            Ok(models) if !models.is_empty() => return Ok(models),
+            Ok(_) => last_error = "Antigravity returned empty model list".into(),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+async fn discover_codex_models(
+    provider: &Value,
+    proxy: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let prefs = provider.get("preferences");
+    let raw_key = prefs
+        .and_then(|p| p.get("codex_accounts"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .or_else(|| prefs.and_then(|p| p.get("oauth")))
+        .and_then(|acct| {
+            let rt = acct
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let account_id = acct
+                .get("account_id")
+                .or_else(|| acct.get("chatgpt_account_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            Some(format!("{account_id},{rt}"))
+        })
+        .unwrap_or_else(|| first_provider_key(provider.get("api")));
+    if raw_key.is_empty() || raw_key == "oauth" {
+        return Err("Codex OAuth credentials not configured for model discovery".into());
+    }
+    let manager = crate::codex_oauth::CodexOAuthManager::new();
+    let (models, _) = manager.fetch_models(&raw_key, proxy).await?;
+    Ok(models)
 }
 
 fn first_provider_key(value: Option<&Value>) -> String {
@@ -471,8 +663,10 @@ fn discovered_model_ids(payload: &Value) -> Vec<String> {
     for item in items {
         let value = item
             .get("id")
+            .or_else(|| item.get("slug"))
             .or_else(|| item.get("name"))
             .and_then(Value::as_str)
+            .or_else(|| item.as_str())
             .unwrap_or_default()
             .trim_start_matches("models/")
             .trim();
@@ -631,9 +825,11 @@ fn compile_provider(value: &Value) -> Option<Value> {
     // Replacing a project-backed URL with the public Google endpoint would
     // silently bypass an operator-configured gateway.
     let base_url = scalar_string(item.get("base_url").unwrap_or(&Value::Null));
-    let (models, model_order) = compile_models(
-        item.get("models").or_else(|| item.get("model"))
-    );
+    let raw_models = item
+        .get("models")
+        .filter(|value| value.as_array().is_some_and(|arr| !arr.is_empty()))
+        .or_else(|| item.get("model"));
+    let (models, model_order) = compile_models(raw_models);
     if models.is_empty() {
         return None;
     }
@@ -712,6 +908,9 @@ fn infer_engine(base_url: &str) -> String {
     let lower = base_url.trim().to_ascii_lowercase();
     if lower.contains("cloudcode-pa.googleapis.com") {
         return "antigravity".into();
+    }
+    if lower.contains("chatgpt.com/backend-api") {
+        return "codex".into();
     }
     if lower.contains("/v1/messages") || lower.contains("/claude/") {
         return "claude".into();
@@ -1209,11 +1408,28 @@ api_keys:
                 "models":[
                     {"name":"models/gemini-2.5-pro"},
                     {"name":"models/gemini-2.5-flash"},
+                    {"slug":"gpt-5.6-sol"},
                     {"name":"models/gemini-2.5-pro"}
                 ]
             })),
-            vec!["gemini-2.5-flash", "gemini-2.5-pro"]
+            vec!["gemini-2.5-flash", "gemini-2.5-pro", "gpt-5.6-sol"]
         );
+        assert_eq!(
+            infer_engine("https://chatgpt.com/backend-api"),
+            "codex"
+        );
+        assert_eq!(
+            infer_engine("https://daily-cloudcode-pa.googleapis.com"),
+            "antigravity"
+        );
+        let compiled = compile_provider(&json!({
+            "provider": "ag-empty-models-key",
+            "base_url": "https://daily-cloudcode-pa.googleapis.com",
+            "models": [],
+            "model": ["gemini-3-flash"]
+        }))
+        .expect("discovered model key should not be shadowed by empty models array");
+        assert_eq!(compiled["model_order"], json!(["gemini-3-flash"]));
     }
 
     #[test]

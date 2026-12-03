@@ -334,28 +334,7 @@ async fn handle_mutation_inner(state: &AppState, request: Request) -> Response<B
                 Ok(o) => o,
                 Err(resp) => return resp,
             };
-            let base_url = match params.get("base_url").and_then(Value::as_str) {
-                Some(s) if !s.trim().is_empty() => s.trim().to_owned(),
-                _ => return json_error(StatusCode::BAD_REQUEST, "base_url is required"),
-            };
-            let key = params
-                .get("key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            let proxy = params
-                .get("proxy")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
-            let custom_headers = params.get("headers").and_then(Value::as_object);
-            match probe_upstream_models(state, &base_url, &key, proxy, custom_headers).await {
-                Ok((models, latency_ms)) => {
-                    json_response(StatusCode::OK, json!({"models": models, "latency_ms": latency_ms}))
-                }
-                Err((status, msg)) => json_error(status, &msg),
-            }
+            fetch_models_response(state, &params).await
         }
         "/v1/channels/test" => {
             let params = match read_json_object(request, 1024 * 1024).await {
@@ -1030,33 +1009,28 @@ fn normalize_models_url(base_url: &str) -> Result<String, String> {
 
 fn extract_models_from_payload(parsed: &Value) -> Vec<String> {
     let mut list: Vec<String> = Vec::new();
-    if let Some(data) = parsed.get("data").and_then(Value::as_array) {
-        for item in data {
-            if let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    let items = parsed
+        .get("data")
+        .or_else(|| parsed.get("models"))
+        .and_then(Value::as_array);
+    if let Some(items) = items {
+        for item in items {
+            if let Some(id) = item
+                .get("id")
+                .or_else(|| item.get("slug"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 list.push(id.to_owned());
             } else if let Some(name) = item
                 .get("name")
                 .and_then(Value::as_str)
-                .map(|s| s.trim_start_matches("models/"))
+                .map(|s| s.trim().trim_start_matches("models/"))
                 .filter(|s| !s.is_empty())
             {
                 list.push(name.to_owned());
-            } else if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
-                list.push(s.to_owned());
-            }
-        }
-    } else if let Some(models) = parsed.get("models").and_then(Value::as_array) {
-        for item in models {
-            if let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                list.push(id.to_owned());
-            } else if let Some(name) = item
-                .get("name")
-                .and_then(Value::as_str)
-                .map(|s| s.trim_start_matches("models/"))
-                .filter(|s| !s.is_empty())
-            {
-                list.push(name.to_owned());
-            } else if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
+            } else if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 list.push(s.to_owned());
             }
         }
@@ -1144,6 +1118,507 @@ async fn probe_upstream_models(
     Ok((extract_models_from_payload(&parsed), latency_ms))
 }
 
+struct ResolvedProviderTarget {
+    base_url: String,
+    engine: String,
+    api_keys: Vec<String>,
+    project_id: String,
+    preferences: serde_json::Map<String, Value>,
+}
+
+async fn resolve_saved_provider(state: &AppState, name: &str) -> Option<ResolvedProviderTarget> {
+    let snapshot = state.native_responses_config.snapshot().await?;
+    if let Some(provider) = snapshot.providers_by_name.get(name) {
+        return Some(ResolvedProviderTarget {
+            base_url: provider.base_url.to_string(),
+            engine: provider.engine.to_string(),
+            api_keys: (*provider.api_keys).clone(),
+            project_id: provider
+                .project_id
+                .as_deref()
+                .unwrap_or_default()
+                .to_owned(),
+            preferences: (*provider.preferences).clone(),
+        });
+    }
+    let raw_providers = snapshot
+        .api_config
+        .get("providers")
+        .and_then(Value::as_array)?;
+    let item = raw_providers.iter().find(|entry| {
+        entry
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.trim() == name)
+    })?;
+    let base_url = item
+        .get("base_url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let engine = item
+        .get("engine")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let api_keys = match item.get("api") {
+        Some(Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_owned()],
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let project_id = item
+        .get("project_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let preferences = item
+        .get("preferences")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Some(ResolvedProviderTarget {
+        base_url,
+        engine,
+        api_keys,
+        project_id,
+        preferences,
+    })
+}
+
+fn detect_target_auth_mode(target: &ResolvedProviderTarget) -> &'static str {
+    let engine = target.engine.trim().to_ascii_lowercase();
+    let auth_mode = target
+        .preferences
+        .get("auth_mode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let lower_url = target.base_url.trim().to_ascii_lowercase();
+    let has_ag_oauth = target
+        .preferences
+        .get("oauth_accounts")
+        .or_else(|| target.preferences.get("antigravity_accounts"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+        || target
+            .preferences
+            .get("oauth")
+            .and_then(|o| o.get("project_id"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    if engine == "antigravity"
+        || auth_mode == "antigravity_oauth"
+        || lower_url.contains("cloudcode-pa.googleapis.com")
+        || has_ag_oauth
+    {
+        return "antigravity_oauth";
+    }
+    let has_codex_oauth = target
+        .preferences
+        .get("codex_accounts")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+        || target
+            .preferences
+            .get("oauth")
+            .and_then(|o| o.get("account_id").or_else(|| o.get("chatgpt_account_id")))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    if engine == "codex"
+        || auth_mode == "codex_oauth"
+        || lower_url.contains("chatgpt.com/backend-api")
+        || has_codex_oauth
+    {
+        return "codex_oauth";
+    }
+    "apikey"
+}
+
+fn collect_antigravity_candidates_from_array(
+    accounts: &[Value],
+) -> Vec<(String, String, Option<String>)> {
+    let mut enabled_list = Vec::new();
+    let mut fallback_list = Vec::new();
+    for acct in accounts {
+        let rt = acct
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if rt.is_empty() || rt == "oauth" {
+            continue;
+        }
+        let project = acct
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let acct_proxy = acct
+            .get("proxy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let entry = (rt.to_owned(), project, acct_proxy);
+        if acct.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            enabled_list.push(entry);
+        } else {
+            fallback_list.push(entry);
+        }
+    }
+    if enabled_list.is_empty() {
+        fallback_list
+    } else {
+        enabled_list
+    }
+}
+
+fn collect_antigravity_candidates_from_target(
+    target: &ResolvedProviderTarget,
+) -> Vec<(String, String, Option<String>)> {
+    if let Some(accounts) = target
+        .preferences
+        .get("oauth_accounts")
+        .or_else(|| target.preferences.get("antigravity_accounts"))
+        .and_then(Value::as_array)
+    {
+        let collected = collect_antigravity_candidates_from_array(accounts);
+        if !collected.is_empty() {
+            return collected;
+        }
+    }
+    if let Some(oauth) = target.preferences.get("oauth") {
+        let rt = oauth
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !rt.is_empty() && rt != "oauth" {
+            let project = oauth
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(target.project_id.as_str())
+                .to_owned();
+            return vec![(rt.to_owned(), project, None)];
+        }
+    }
+    if let Some(key) = target
+        .api_keys
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "oauth")
+    {
+        return vec![(key.to_owned(), target.project_id.clone(), None)];
+    }
+    Vec::new()
+}
+
+fn extract_codex_raw_key_from_target(target: &ResolvedProviderTarget) -> Option<String> {
+    if let Some(acct) = target
+        .preferences
+        .get("codex_accounts")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .or_else(|| target.preferences.get("oauth"))
+    {
+        if let Some(rt) = acct
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let account_id = acct
+                .get("account_id")
+                .or_else(|| acct.get("chatgpt_account_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            return Some(format!("{account_id},{rt}"));
+        }
+    }
+    target
+        .api_keys
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "oauth")
+        .map(str::to_owned)
+}
+
+async fn fetch_antigravity_models_candidates(
+    state: &AppState,
+    candidates: Vec<(String, String, Option<String>)>,
+    default_proxy: Option<&str>,
+) -> Result<(Vec<String>, u64), String> {
+    let started = Instant::now();
+    let mut last_error = "Antigravity 模型拉取失败".to_owned();
+    for (rt, project, acct_proxy) in candidates {
+        match state
+            .antigravity_oauth
+            .fetch_models(&rt, &project, acct_proxy.as_deref().or(default_proxy))
+            .await
+        {
+            Ok(models) if !models.is_empty() => {
+                return Ok((models, started.elapsed().as_millis() as u64));
+            }
+            Ok(_) => {
+                last_error = "Antigravity 上游返回空模型列表".into();
+            }
+            Err(err) => {
+                last_error = err;
+            }
+        }
+    }
+    Err(last_error)
+}
+
+fn resolve_request_auth_mode(
+    params: &serde_json::Map<String, Value>,
+    saved: Option<&ResolvedProviderTarget>,
+) -> &'static str {
+    let explicit = params
+        .get("auth_mode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if explicit == "antigravity_oauth" {
+        return "antigravity_oauth";
+    }
+    if explicit == "codex_oauth" {
+        return "codex_oauth";
+    }
+    if explicit == "apikey" {
+        return "apikey";
+    }
+    if params
+        .get("accounts")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return "antigravity_oauth";
+    }
+    if let Some(url) = params.get("base_url").and_then(Value::as_str) {
+        let lower = url.trim().to_ascii_lowercase();
+        if lower.contains("cloudcode-pa.googleapis.com") {
+            return "antigravity_oauth";
+        }
+        if lower.contains("chatgpt.com/backend-api") {
+            return "codex_oauth";
+        }
+    }
+    if let Some(target) = saved {
+        return detect_target_auth_mode(target);
+    }
+    "apikey"
+}
+
+fn collect_request_antigravity_candidates(
+    params: &serde_json::Map<String, Value>,
+    saved: Option<&ResolvedProviderTarget>,
+) -> Vec<(String, String, Option<String>)> {
+    if let Some(accounts) = params.get("accounts").and_then(Value::as_array) {
+        let collected = collect_antigravity_candidates_from_array(accounts);
+        if !collected.is_empty() {
+            return collected;
+        }
+    }
+    if let Some(rt) = params
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "oauth")
+    {
+        let project = params
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        return vec![(rt.to_owned(), project, None)];
+    }
+    if let Some(target) = saved {
+        return collect_antigravity_candidates_from_target(target);
+    }
+    Vec::new()
+}
+
+fn resolve_request_codex_key(
+    params: &serde_json::Map<String, Value>,
+    saved: Option<&ResolvedProviderTarget>,
+) -> Option<String> {
+    if let Some(rt) = params
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "oauth")
+    {
+        let account_id = params
+            .get("account_id")
+            .or_else(|| params.get("chatgpt_account_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        return Some(format!("{account_id},{rt}"));
+    }
+    if let Some(key) = params
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "oauth")
+    {
+        return Some(key.to_owned());
+    }
+    saved.and_then(extract_codex_raw_key_from_target)
+}
+
+async fn fetch_models_response(
+    state: &AppState,
+    params: &serde_json::Map<String, Value>,
+) -> Response<Body> {
+    let provider_name = params
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let saved = match provider_name {
+        Some(name) => resolve_saved_provider(state, name).await,
+        None => None,
+    };
+    let has_direct_input = params
+        .get("base_url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .get("accounts")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+        || params
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .get("key")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty() && s.trim() != "oauth");
+    if provider_name.is_some() && saved.is_none() && !has_direct_input {
+        return json_error(StatusCode::NOT_FOUND, "Provider not found");
+    }
+
+    let proxy = params
+        .get("proxy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            saved.as_ref().and_then(|t| {
+                t.preferences
+                    .get("proxy")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        });
+
+    match resolve_request_auth_mode(params, saved.as_ref()) {
+        "antigravity_oauth" => {
+            let candidates = collect_request_antigravity_candidates(params, saved.as_ref());
+            if candidates.is_empty() {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "请先完成 Antigravity OAuth 授权或导入 Refresh Token",
+                );
+            }
+            match fetch_antigravity_models_candidates(state, candidates, proxy).await {
+                Ok((models, latency_ms)) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "models": models,
+                        "latency_ms": latency_ms,
+                        "source": "antigravity_upstream",
+                    }),
+                ),
+                Err(msg) => json_error(StatusCode::BAD_GATEWAY, &msg),
+            }
+        }
+        "codex_oauth" => {
+            let Some(raw_key) = resolve_request_codex_key(params, saved.as_ref()) else {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "请先完成 Codex OAuth 授权或填入有效凭据",
+                );
+            };
+            let started = Instant::now();
+            match state.codex_oauth.fetch_models(&raw_key, proxy).await {
+                Ok((models, source)) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "models": models,
+                        "latency_ms": started.elapsed().as_millis() as u64,
+                        "source": source,
+                    }),
+                ),
+                Err(msg) => json_error(StatusCode::BAD_GATEWAY, &msg),
+            }
+        }
+        _ => {
+            let base_url = params
+                .get("base_url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    saved
+                        .as_ref()
+                        .map(|t| t.base_url.trim())
+                        .filter(|s| !s.is_empty())
+                });
+            let Some(base_url) = base_url else {
+                return json_error(StatusCode::BAD_REQUEST, "base_url is required");
+            };
+            let key = params
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    saved
+                        .as_ref()
+                        .and_then(|t| t.api_keys.first().map(|k| k.trim()))
+                })
+                .unwrap_or_default();
+            let custom_headers = params.get("headers").and_then(Value::as_object).or_else(|| {
+                saved
+                    .as_ref()
+                    .and_then(|t| t.preferences.get("headers").and_then(Value::as_object))
+            });
+            match probe_upstream_models(state, base_url, key, proxy, custom_headers).await {
+                Ok((models, latency_ms)) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "models": models,
+                        "latency_ms": latency_ms,
+                        "source": "upstream",
+                    }),
+                ),
+                Err((status, msg)) => json_error(status, &msg),
+            }
+        }
+    }
+}
+
 async fn channel_test_response(
     state: &AppState,
     params: &serde_json::Map<String, Value>,
@@ -1155,175 +1630,186 @@ async fn channel_test_response(
         .filter(|s| !s.is_empty());
 
     if let Some(name) = provider_name {
-        let Some(snapshot) = state.native_responses_config.snapshot().await else {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "Runtime configuration is not ready");
-        };
-        let Some(provider) = snapshot.providers_by_name.get(name) else {
+        if state.native_responses_config.snapshot().await.is_none() {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Runtime configuration is not ready",
+            );
+        }
+        let Some(target) = resolve_saved_provider(state, name).await else {
             return json_error(StatusCode::NOT_FOUND, "Provider not found");
         };
-        let proxy = provider
+        let proxy = target
             .preferences
             .get("proxy")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let engine = provider.engine.as_ref();
-        let auth_mode = provider
-            .preferences
-            .get("auth_mode")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let has_ag_oauth = provider
-            .preferences
-            .get("oauth_accounts")
-            .and_then(Value::as_array)
-            .is_some_and(|arr| !arr.is_empty())
-            || provider
-                .preferences
-                .get("antigravity_accounts")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| !arr.is_empty())
-            || provider
-                .preferences
-                .get("oauth")
-                .and_then(|o| o.get("project_id"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-        let has_codex_oauth = provider
-            .preferences
-            .get("oauth")
-            .and_then(|o| o.get("account_id").or_else(|| o.get("chatgpt_account_id")))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
-        if engine == "antigravity" || auth_mode == "antigravity_oauth" || has_ag_oauth {
-            let started = Instant::now();
-            let rt = provider
-                .preferences
-                .get("oauth_accounts")
-                .or_else(|| provider.preferences.get("antigravity_accounts"))
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(|a| a.get("refresh_token"))
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    provider
-                        .preferences
-                        .get("oauth")
-                        .and_then(|o| o.get("refresh_token"))
-                        .and_then(Value::as_str)
-                })
-                .or_else(|| provider.api_keys.first().map(String::as_str))
-                .unwrap_or_default();
-            if rt.is_empty() || rt == "oauth" {
+        match detect_target_auth_mode(&target) {
+            "antigravity_oauth" => {
+                let candidates = collect_antigravity_candidates_from_target(&target);
+                if candidates.is_empty() {
+                    return json_response(
+                        StatusCode::OK,
+                        json!({"ok": false, "latency_ms": 0, "error": "未配置 OAuth 凭据"}),
+                    );
+                }
+                return match fetch_antigravity_models_candidates(state, candidates, proxy).await {
+                    Ok((models, latency_ms)) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": true,
+                            "status": 200,
+                            "latency_ms": latency_ms,
+                            "model_count": models.len(),
+                            "source": "antigravity_upstream",
+                            "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                            "message": "Antigravity OAuth 连通正常，已拉取上游可用模型"
+                        }),
+                    ),
+                    Err(err) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": false,
+                            "latency_ms": 0,
+                            "error": err,
+                        }),
+                    ),
+                };
+            }
+            "codex_oauth" => {
+                let started = Instant::now();
+                let Some(raw_key) = extract_codex_raw_key_from_target(&target) else {
+                    return json_response(
+                        StatusCode::OK,
+                        json!({"ok": false, "latency_ms": 0, "error": "未配置 Codex OAuth 凭据"}),
+                    );
+                };
+                return match state.codex_oauth.fetch_models(&raw_key, proxy).await {
+                    Ok((models, source)) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": true,
+                            "status": 200,
+                            "latency_ms": started.elapsed().as_millis() as u64,
+                            "model_count": models.len(),
+                            "source": source,
+                            "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                            "message": if source == "codex_upstream" {
+                                "Codex OAuth 连通正常，已拉取上游可用模型"
+                            } else {
+                                "Codex OAuth 令牌有效（模型列表使用内置快照）"
+                            }
+                        }),
+                    ),
+                    Err(err) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": false,
+                            "latency_ms": started.elapsed().as_millis() as u64,
+                            "error": err,
+                        }),
+                    ),
+                };
+            }
+            _ => {
+                let key = target.api_keys.first().map(String::as_str).unwrap_or_default();
+                let custom_headers = target.preferences.get("headers").and_then(Value::as_object);
+                return match probe_upstream_models(
+                    state,
+                    &target.base_url,
+                    key,
+                    proxy,
+                    custom_headers,
+                )
+                .await
+                {
+                    Ok((models, latency_ms)) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": true,
+                            "status": 200,
+                            "latency_ms": latency_ms,
+                            "model_count": models.len(),
+                            "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                        }),
+                    ),
+                    Err((status, error)) => json_response(
+                        StatusCode::OK,
+                        json!({
+                            "ok": false,
+                            "status": status.as_u16(),
+                            "error": error,
+                        }),
+                    ),
+                };
+            }
+        }
+    }
+
+    let proxy = params
+        .get("proxy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match resolve_request_auth_mode(params, None) {
+        "antigravity_oauth" => {
+            let candidates = collect_request_antigravity_candidates(params, None);
+            if candidates.is_empty() {
                 return json_response(
                     StatusCode::OK,
-                    json!({"ok": false, "latency_ms": 0, "error": "未配置 OAuth 凭据"}),
+                    json!({"ok": false, "latency_ms": 0, "error": "请先完成 Antigravity OAuth 授权"}),
                 );
             }
-            return match state.antigravity_oauth.resolve(rt, proxy).await {
-                Ok(_) => json_response(
+            return match fetch_antigravity_models_candidates(state, candidates, proxy).await {
+                Ok((models, latency_ms)) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "status": 200,
+                        "latency_ms": latency_ms,
+                        "model_count": models.len(),
+                        "source": "antigravity_upstream",
+                        "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
+                    }),
+                ),
+                Err(error) => json_response(
+                    StatusCode::OK,
+                    json!({"ok": false, "latency_ms": 0, "error": error}),
+                ),
+            };
+        }
+        "codex_oauth" => {
+            let started = Instant::now();
+            let Some(raw_key) = resolve_request_codex_key(params, None) else {
+                return json_response(
+                    StatusCode::OK,
+                    json!({"ok": false, "latency_ms": 0, "error": "请先完成 Codex OAuth 授权"}),
+                );
+            };
+            return match state.codex_oauth.fetch_models(&raw_key, proxy).await {
+                Ok((models, source)) => json_response(
                     StatusCode::OK,
                     json!({
                         "ok": true,
                         "status": 200,
                         "latency_ms": started.elapsed().as_millis() as u64,
-                        "model_count": provider.models.len(),
-                        "message": "Antigravity OAuth 令牌刷新成功"
+                        "model_count": models.len(),
+                        "source": source,
+                        "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
                     }),
                 ),
-                Err(err) => json_response(
+                Err(error) => json_response(
                     StatusCode::OK,
                     json!({
                         "ok": false,
                         "latency_ms": started.elapsed().as_millis() as u64,
-                        "error": err,
+                        "error": error,
                     }),
                 ),
             };
         }
-        if engine == "codex" || auth_mode == "codex_oauth" || has_codex_oauth {
-            let started = Instant::now();
-            let rt = provider
-                .preferences
-                .get("codex_accounts")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(|a| a.get("refresh_token"))
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    provider
-                        .preferences
-                        .get("oauth")
-                        .and_then(|o| o.get("refresh_token"))
-                        .and_then(Value::as_str)
-                })
-                .or_else(|| {
-                    provider.api_keys.first().map(|raw| {
-                        raw.split_once(',').map(|(_, tok)| tok).unwrap_or(raw.as_str())
-                    })
-                })
-                .unwrap_or_default();
-            if rt.is_empty() {
-                return json_response(
-                    StatusCode::OK,
-                    json!({"ok": false, "latency_ms": 0, "error": "未配置 Codex OAuth 凭据"}),
-                );
-            }
-            return match state.codex_oauth.import_refresh_token(rt, proxy).await {
-                Ok(_) => json_response(
-                    StatusCode::OK,
-                    json!({
-                        "ok": true,
-                        "status": 200,
-                        "latency_ms": started.elapsed().as_millis() as u64,
-                        "model_count": provider.models.len(),
-                        "message": "Codex OAuth 令牌校验成功"
-                    }),
-                ),
-                Err(err) => json_response(
-                    StatusCode::OK,
-                    json!({
-                        "ok": false,
-                        "latency_ms": started.elapsed().as_millis() as u64,
-                        "error": err,
-                    }),
-                ),
-            };
-        }
-        let key = provider
-            .api_keys
-            .first()
-            .map(String::as_str)
-            .unwrap_or_default();
-        let custom_headers = provider.preferences.get("headers").and_then(Value::as_object);
-        return match probe_upstream_models(
-            state,
-            provider.base_url.as_ref(),
-            key,
-            proxy,
-            custom_headers,
-        )
-        .await
-        {
-            Ok((models, latency_ms)) => json_response(
-                StatusCode::OK,
-                json!({
-                    "ok": true,
-                    "status": 200,
-                    "latency_ms": latency_ms,
-                    "model_count": models.len(),
-                    "sample_models": models.into_iter().take(5).collect::<Vec<_>>(),
-                }),
-            ),
-            Err((status, error)) => json_response(
-                StatusCode::OK,
-                json!({
-                    "ok": false,
-                    "status": status.as_u16(),
-                    "error": error,
-                }),
-            ),
-        };
+        _ => {}
     }
 
     let base_url = match params.get("base_url").and_then(Value::as_str) {
@@ -1331,11 +1817,6 @@ async fn channel_test_response(
         _ => return json_error(StatusCode::BAD_REQUEST, "provider or base_url is required"),
     };
     let key = params.get("key").and_then(Value::as_str).unwrap_or("");
-    let proxy = params
-        .get("proxy")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let custom_headers = params.get("headers").and_then(Value::as_object);
     match probe_upstream_models(state, base_url, key, proxy, custom_headers).await {
         Ok((models, latency_ms)) => json_response(
@@ -1733,10 +2214,11 @@ mod tests {
                 "models": [
                     {"name": "models/gemini-2.5-pro"},
                     {"id": "gpt-5.4"},
+                    {"slug": "gpt-5.6-sol"},
                     "custom-model"
                 ]
             })),
-            vec!["custom-model", "gemini-2.5-pro", "gpt-5.4"]
+            vec!["custom-model", "gemini-2.5-pro", "gpt-5.4", "gpt-5.6-sol"]
         );
     }
 
