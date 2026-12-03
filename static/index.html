@@ -1724,7 +1724,7 @@ html[data-theme="dark"] .btn-dark {
 }
 
 .modal-footer {
-  padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 12px 18px;
   border-top: 1px solid var(--border-light);
   background: var(--bg-elevated);
   display: flex;
@@ -2369,8 +2369,11 @@ html[data-theme="dark"] .switch-btn { background: rgba(255, 255, 255, 0.2); }
   .rt-banner-grid { gap: 6px; }
   .rt-chip { padding: 7px 8px; }
   .rt-val { font-size: 12px; }
-  .modal-overlay { padding: 10px; align-items: flex-end; }
-  .modal { max-height: 90dvh; border-radius: 20px 20px 14px 14px; }
+  .modal-overlay {
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 14px calc(16px + env(safe-area-inset-bottom, 0px));
+    align-items: center;
+  }
+  .modal { max-height: 84dvh; border-radius: var(--radius-xl); }
   .topbar-btn { width: 36px; height: 36px; }
 }
 </style>
