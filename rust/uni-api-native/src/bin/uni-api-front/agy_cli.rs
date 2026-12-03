@@ -1185,6 +1185,17 @@ impl AgyCliManager {
             if let Ok(report) = parse_agy_usage_json(&out.stdout) {
                 return Ok(report);
             }
+            let se = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            let so = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            let primary_err = if !se.is_empty() { se } else { so };
+            let lower = primary_err.to_ascii_lowercase();
+            if lower.contains("eligibility")
+                || lower.contains("verify your account")
+                || lower.contains("not logged in")
+                || lower.contains("unauthenticated")
+            {
+                return Err(primary_err);
+            }
         }
 
         // Fallback: `/usage` via print mode (`--output-format json`).
@@ -1213,7 +1224,11 @@ impl AgyCliManager {
             .map_err(|e| format!("读取 agy /usage 输出失败: {e}"))?;
         parse_agy_usage_json(&out2.stdout).map_err(|err| {
             let stderr = String::from_utf8_lossy(&out2.stderr).trim().to_owned();
-            if stderr.is_empty() {
+            if stderr.is_empty()
+                || err.contains(&stderr)
+                || err.contains("accounts.google.com")
+                || err.to_ascii_lowercase().contains("eligibility")
+            {
                 err
             } else {
                 format!("{err} ({stderr})")
